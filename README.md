@@ -5,9 +5,10 @@ frame-time and fullscreen refresh-rate memory patches from
 [`luca2040/EldenRingAutoFPSUnlocker`](https://github.com/luca2040/EldenRingAutoFPSUnlocker)
 into the game process.
 
-This branch is an exclusive-fullscreen experiment. It applies the patch synchronously in
-ModEngine3's `before_game_main` phase so the game's first display-mode switch cannot force 60 Hz
-before the patch is ready.
+This branch is an exclusive-fullscreen DXGI experiment. In addition to applying the memory
+patches synchronously in ModEngine3's `before_game_main` phase, it captures the game's DXGI swap
+chain. While DXGI reports exclusive fullscreen, `Present` and `Present1` calls use a zero sync
+interval. Windowed and borderless presentation keep the interval selected by the game.
 
 ## Build and deploy
 
@@ -58,22 +59,21 @@ configuration remains compatible, but it does not provide this ordering guarante
 [FRAMERATE]
 target_framerate = 120
 unlock_refresh_rate = 1
+disable_fullscreen_vsync = 1
 ```
 
 `target_framerate` accepts integer values from 10 through 1000. `unlock_refresh_rate` controls
 the game's fullscreen 60 Hz constant and does not change the Windows desktop refresh rate.
+`disable_fullscreen_vsync` installs the process-local DXGI hook used by this experiment.
 
-## VSync limitation
+## Fullscreen VSync experiment
 
-This version intentionally does not edit NVIDIA or AMD driver profiles and does not install a
-DXGI `Present` hook. Instead, it tests whether preventing the game's initial forced-60-Hz
-fullscreen mode switch is sufficient. This is consistent with borderless mode already working
-under the driver's "Use the 3D application setting" option: borderless mode keeps the desktop's
-high refresh rate, while late-patched exclusive fullscreen can remain at 60 Hz.
-
-If early synchronous patching still leaves exclusive fullscreen at 60 FPS, then the remaining
-limit is genuinely in the fullscreen presentation path. A later branch would need a DXGI hook or
-a separate game-side VSync signature.
+Early synchronous patching alone was verified to leave exclusive fullscreen at 60 FPS when the
+driver honors the application setting. The DXGI hook therefore captures swap-chain creation and
+changes `SyncInterval` from the game-supplied value to zero only when `GetFullscreenState`
+confirms exclusive fullscreen. It does not edit NVIDIA or AMD profiles and does not request
+windowed tearing flags. If the hook cannot be installed safely, initialization fails instead of
+partially replacing an unknown COM implementation.
 
 All changes made by this DLL are in the current game process. Launching the official game without
 ModEngine3 leaves the original frame limit and VSync behavior intact.

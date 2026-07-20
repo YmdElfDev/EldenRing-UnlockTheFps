@@ -6,6 +6,7 @@ pub const DEFAULT_INI: &str = include_str!("../UnlockTheFps.ini");
 pub struct Config {
     pub target_framerate: u32,
     pub unlock_refresh_rate: bool,
+    pub disable_fullscreen_vsync: bool,
 }
 
 impl Default for Config {
@@ -13,6 +14,7 @@ impl Default for Config {
         Self {
             target_framerate: 120,
             unlock_refresh_rate: true,
+            disable_fullscreen_vsync: true,
         }
     }
 }
@@ -79,6 +81,14 @@ impl Config {
                         )
                     })?;
                 }
+                "disable_fullscreen_vsync" => {
+                    config.disable_fullscreen_vsync =
+                        parse_bool(value.trim()).ok_or_else(|| {
+                            format!(
+                                "disable_fullscreen_vsync must be 1/0 or true/false (line {line_number})"
+                            )
+                        })?;
+                }
                 _ => {}
             }
         }
@@ -102,12 +112,13 @@ mod tests {
     #[test]
     fn parses_expected_values_case_insensitively() {
         let config = Config::parse(
-            "\u{feff}[FrameRate]\nTARGET_FRAMERATE = 144 ; comment\nunlock_refresh_rate = false\n",
+            "\u{feff}[FrameRate]\nTARGET_FRAMERATE = 144 ; comment\nunlock_refresh_rate = false\ndisable_fullscreen_vsync = off\n",
         )
         .unwrap();
 
         assert_eq!(config.target_framerate, 144);
         assert!(!config.unlock_refresh_rate);
+        assert!(!config.disable_fullscreen_vsync);
     }
 
     #[test]

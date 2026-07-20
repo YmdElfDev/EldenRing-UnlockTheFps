@@ -128,3 +128,7 @@ pub unsafe fn write_memory(address: *mut u8, bytes: &[u8]) -> Result<(), String>
 
     Ok(())
 }
+
+pub unsafe fn write_pointer(address: *mut *mut c_void, value: *mut c_void) -> Result<(), String> {
+    unsafe { write_memory(address.cast(), &usize::to_ne_bytes(value as usize)) }
+}

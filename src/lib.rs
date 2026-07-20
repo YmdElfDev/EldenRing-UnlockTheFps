@@ -4,6 +4,7 @@
 #![allow(non_snake_case)]
 
 mod config;
+mod dxgi;
 mod logger;
 mod patch;
 mod windows;
@@ -102,7 +103,7 @@ fn initialize() -> Result<(), String> {
     let dll_path = unsafe { windows::module_path(module) }?;
     let ini_path = dll_path.with_extension("ini");
     let log_path = dll_path.with_extension("log");
-    let mut logger = Logger::new(&log_path);
+    let logger = Logger::new(&log_path);
     logger.line(format!(
         "UnlockTheFps {} starting from {}",
         env!("CARGO_PKG_VERSION"),
@@ -133,8 +134,8 @@ fn initialize() -> Result<(), String> {
         ));
     }
     logger.line(format!(
-        "configuration: target_framerate={}, unlock_refresh_rate={}",
-        config.target_framerate, config.unlock_refresh_rate
+        "configuration: target_framerate={}, unlock_refresh_rate={}, disable_fullscreen_vsync={}",
+        config.target_framerate, config.unlock_refresh_rate, config.disable_fullscreen_vsync
     ));
 
     for attempt in 1..=PATCH_ATTEMPTS {
@@ -152,6 +153,19 @@ fn initialize() -> Result<(), String> {
                         "warning: fullscreen 60 Hz pattern was not found; frame-rate patch remains active",
                     ),
                     (false, _) => logger.line("fullscreen 60 Hz patch disabled by configuration"),
+                }
+                if config.disable_fullscreen_vsync {
+                    match unsafe { dxgi::install(&logger) } {
+                        Ok(count) => logger.line(format!(
+                            "DXGI factory hooks installed through {count} import(s); waiting for the game's swap chain"
+                        )),
+                        Err(error) => {
+                            logger.line(format!("cannot install DXGI hooks: {error}"));
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    logger.line("exclusive-fullscreen VSync hook disabled by configuration");
                 }
                 logger.line("initialization completed successfully");
                 return Ok(());
