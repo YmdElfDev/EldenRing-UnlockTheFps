@@ -6,7 +6,8 @@ pub const DEFAULT_INI: &str = include_str!("../UnlockTheFps.ini");
 pub struct Config {
     pub target_framerate: u32,
     pub unlock_refresh_rate: bool,
-    pub disable_fullscreen_vsync: bool,
+    pub fullscreen_vsync: bool,
+    pub fullscreen_refresh_rate: u32,
 }
 
 impl Default for Config {
@@ -14,7 +15,8 @@ impl Default for Config {
         Self {
             target_framerate: 120,
             unlock_refresh_rate: true,
-            disable_fullscreen_vsync: true,
+            fullscreen_vsync: true,
+            fullscreen_refresh_rate: 0,
         }
     }
 }
@@ -35,6 +37,7 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut config = Self::default();
         let mut section = String::new();
+        let mut fullscreen_vsync_seen = false;
 
         for (index, original_line) in text.lines().enumerate() {
             let line_number = index + 1;
@@ -81,13 +84,31 @@ impl Config {
                         )
                     })?;
                 }
-                "disable_fullscreen_vsync" => {
-                    config.disable_fullscreen_vsync =
-                        parse_bool(value.trim()).ok_or_else(|| {
+                "fullscreen_vsync" => {
+                    config.fullscreen_vsync = parse_bool(value.trim()).ok_or_else(|| {
+                        format!("fullscreen_vsync must be 1/0 or true/false (line {line_number})")
+                    })?;
+                    fullscreen_vsync_seen = true;
+                }
+                "fullscreen_refresh_rate" => {
+                    let value = value.trim().parse::<u32>().map_err(|_| {
+                        format!("fullscreen_refresh_rate is not an integer on line {line_number}")
+                    })?;
+                    if value != 0 && !(10..=1000).contains(&value) {
+                        return Err(format!(
+                            "fullscreen_refresh_rate must be 0 or between 10 and 1000 (line {line_number})"
+                        ));
+                    }
+                    config.fullscreen_refresh_rate = value;
+                }
+                // Compatibility with 0.3.x INI files. The new key wins regardless of order.
+                "disable_fullscreen_vsync" if !fullscreen_vsync_seen => {
+                    let disabled = parse_bool(value.trim()).ok_or_else(|| {
                             format!(
                                 "disable_fullscreen_vsync must be 1/0 or true/false (line {line_number})"
                             )
                         })?;
+                    config.fullscreen_vsync = !disabled;
                 }
                 _ => {}
             }
@@ -112,19 +133,36 @@ mod tests {
     #[test]
     fn parses_expected_values_case_insensitively() {
         let config = Config::parse(
-            "\u{feff}[FrameRate]\nTARGET_FRAMERATE = 144 ; comment\nunlock_refresh_rate = false\ndisable_fullscreen_vsync = off\n",
+            "\u{feff}[FrameRate]\nTARGET_FRAMERATE = 144 ; comment\nunlock_refresh_rate = false\nfullscreen_vsync = off\nfullscreen_refresh_rate = 120\n",
         )
         .unwrap();
 
         assert_eq!(config.target_framerate, 144);
         assert!(!config.unlock_refresh_rate);
-        assert!(!config.disable_fullscreen_vsync);
+        assert!(!config.fullscreen_vsync);
+        assert_eq!(config.fullscreen_refresh_rate, 120);
     }
 
     #[test]
     fn rejects_out_of_range_frame_rate() {
         let error = Config::parse("[FRAMERATE]\ntarget_framerate=0").unwrap_err();
         assert!(error.contains("between 10 and 1000"));
+    }
+
+    #[test]
+    fn accepts_auto_refresh_rate_and_legacy_vsync_key() {
+        let config =
+            Config::parse("[FRAMERATE]\nfullscreen_refresh_rate=0\ndisable_fullscreen_vsync=1")
+                .unwrap();
+        assert_eq!(config.fullscreen_refresh_rate, 0);
+        assert!(!config.fullscreen_vsync);
+    }
+
+    #[test]
+    fn new_vsync_key_wins_over_legacy_key() {
+        let config =
+            Config::parse("[FRAMERATE]\nfullscreen_vsync=1\ndisable_fullscreen_vsync=1").unwrap();
+        assert!(config.fullscreen_vsync);
     }
 
     #[test]

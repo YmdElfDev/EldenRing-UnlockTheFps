@@ -5,10 +5,18 @@ frame-time and fullscreen refresh-rate memory patches from
 [`luca2040/EldenRingAutoFPSUnlocker`](https://github.com/luca2040/EldenRingAutoFPSUnlocker)
 into the game process.
 
-This branch is an exclusive-fullscreen DXGI experiment. In addition to applying the memory
-patches synchronously in ModEngine3's `before_game_main` phase, it captures the game's DXGI swap
-chain. While DXGI reports exclusive fullscreen, `Present` and `Present1` calls use a zero sync
-interval. Windowed and borderless presentation keep the interval selected by the game.
+This branch is an exclusive-fullscreen high-refresh-rate VSync experiment. In addition to
+applying the memory patches synchronously in ModEngine3's `before_game_main` phase, it captures
+the game's DXGI swap chain, selects the supported fullscreen display mode closest to the
+configured refresh rate, and controls the fullscreen `Present` synchronization interval.
+Windowed and borderless presentation keep the interval selected by the game.
+
+The repository keeps three user-facing versions:
+
+- `main`: frame-rate and 60 Hz memory patches; the driver must override the game's VSync.
+- `working/fullscreen-vsync-off`: verified process-local VSync-off behavior in exclusive
+  fullscreen.
+- `experiment/fullscreen-high-refresh-vsync`: this high-refresh-rate VSync experiment.
 
 ## Build and deploy
 
@@ -59,21 +67,30 @@ configuration remains compatible, but it does not provide this ordering guarante
 [FRAMERATE]
 target_framerate = 120
 unlock_refresh_rate = 1
-disable_fullscreen_vsync = 1
+fullscreen_vsync = 1
+fullscreen_refresh_rate = 0
 ```
 
 `target_framerate` accepts integer values from 10 through 1000. `unlock_refresh_rate` controls
 the game's fullscreen 60 Hz constant and does not change the Windows desktop refresh rate.
-`disable_fullscreen_vsync` installs the process-local DXGI hook used by this experiment.
+`fullscreen_vsync` selects a fullscreen `SyncInterval` of 1 when enabled and 0 when disabled.
+`fullscreen_refresh_rate = 0` uses `target_framerate` as the requested display refresh rate;
+otherwise it accepts an integer from 10 through 1000. The closest enumerated mode for the game's
+current resolution and DXGI format is selected, so fractional modes such as 119.88 Hz remain
+valid.
 
 ## Fullscreen VSync experiment
 
 Early synchronous patching alone was verified to leave exclusive fullscreen at 60 FPS when the
-driver honors the application setting. The DXGI hook therefore captures swap-chain creation and
-changes `SyncInterval` from the game-supplied value to zero only when `GetFullscreenState`
-confirms exclusive fullscreen. It does not edit NVIDIA or AMD profiles and does not request
-windowed tearing flags. If the hook cannot be installed safely, initialization fails instead of
-partially replacing an unknown COM implementation.
+driver honors the application setting. A later process-local VSync-off hook was verified to
+reach 120 FPS, proving that the remaining cap comes from the fullscreen presentation path. This
+branch hooks `ResizeTarget` and `SetFullscreenState`, enumerates modes with
+`IDXGIOutput::GetDisplayModeList`, and keeps `SyncInterval=1` when fullscreen VSync is enabled.
+
+If the configured resolution has no exact 120 Hz mode, the closest supported refresh rate is
+used and recorded in `UnlockTheFps.log`. A fixed-refresh display that supports 60 and 144 Hz but
+not 120 Hz cannot provide perfectly even traditional 120 Hz VSync; VRR displays do not have the
+same cadence limitation.
 
 All changes made by this DLL are in the current game process. Launching the official game without
 ModEngine3 leaves the original frame limit and VSync behavior intact.

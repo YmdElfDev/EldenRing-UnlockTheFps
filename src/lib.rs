@@ -134,8 +134,11 @@ fn initialize() -> Result<(), String> {
         ));
     }
     logger.line(format!(
-        "configuration: target_framerate={}, unlock_refresh_rate={}, disable_fullscreen_vsync={}",
-        config.target_framerate, config.unlock_refresh_rate, config.disable_fullscreen_vsync
+        "configuration: target_framerate={}, unlock_refresh_rate={}, fullscreen_vsync={}, fullscreen_refresh_rate={}",
+        config.target_framerate,
+        config.unlock_refresh_rate,
+        config.fullscreen_vsync,
+        config.fullscreen_refresh_rate
     ));
 
     for attempt in 1..=PATCH_ATTEMPTS {
@@ -154,18 +157,27 @@ fn initialize() -> Result<(), String> {
                     ),
                     (false, _) => logger.line("fullscreen 60 Hz patch disabled by configuration"),
                 }
-                if config.disable_fullscreen_vsync {
-                    match unsafe { dxgi::install(&logger) } {
-                        Ok(count) => logger.line(format!(
-                            "DXGI factory hooks installed through {count} import(s); waiting for the game's swap chain"
-                        )),
-                        Err(error) => {
-                            logger.line(format!("cannot install DXGI hooks: {error}"));
-                            return Err(error);
-                        }
-                    }
+                let refresh_rate = if config.fullscreen_refresh_rate == 0 {
+                    config.target_framerate
                 } else {
-                    logger.line("exclusive-fullscreen VSync hook disabled by configuration");
+                    config.fullscreen_refresh_rate
+                };
+                match unsafe {
+                    dxgi::install(
+                        &logger,
+                        dxgi::Settings {
+                            fullscreen_vsync: config.fullscreen_vsync,
+                            refresh_rate,
+                        },
+                    )
+                } {
+                    Ok(count) => logger.line(format!(
+                        "DXGI factory hooks installed through {count} import(s); waiting for the game's swap chain"
+                    )),
+                    Err(error) => {
+                        logger.line(format!("cannot install DXGI hooks: {error}"));
+                        return Err(error);
+                    }
                 }
                 logger.line("initialization completed successfully");
                 return Ok(());

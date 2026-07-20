@@ -3,7 +3,7 @@ use std::{
     mem, ptr,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering},
     },
 };
 
@@ -40,9 +40,15 @@ type CreateSwapChainForComposition = unsafe extern "system" fn(
     *mut *mut c_void,
 ) -> HResult;
 type Present = unsafe extern "system" fn(*mut c_void, u32, u32) -> HResult;
-type Present1 = unsafe extern "system" fn(*mut c_void, u32, u32, *const c_void) -> HResult;
 type GetFullscreenState =
     unsafe extern "system" fn(*mut c_void, *mut i32, *mut *mut c_void) -> HResult;
+type SetFullscreenState = unsafe extern "system" fn(*mut c_void, i32, *mut c_void) -> HResult;
+type GetSwapChainDesc = unsafe extern "system" fn(*mut c_void, *mut SwapChainDesc) -> HResult;
+type ResizeTarget = unsafe extern "system" fn(*mut c_void, *const ModeDesc) -> HResult;
+type GetContainingOutput = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HResult;
+type GetDisplayModeList =
+    unsafe extern "system" fn(*mut c_void, u32, u32, *mut u32, *mut ModeDesc) -> HResult;
+type Release = unsafe extern "system" fn(*mut c_void) -> u32;
 
 const S_OK_MINIMUM: HResult = 0;
 const IMAGE_DIRECTORY_ENTRY_IMPORT: usize = 1;
@@ -54,16 +60,26 @@ const FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX: usize = 15;
 const FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX: usize = 16;
 const FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX: usize = 24;
 
-const SWAP_CHAIN_QUERY_INTERFACE_INDEX: usize = 0;
 const SWAP_CHAIN_PRESENT_INDEX: usize = 8;
+const SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX: usize = 10;
 const SWAP_CHAIN_GET_FULLSCREEN_STATE_INDEX: usize = 11;
-const SWAP_CHAIN_PRESENT1_INDEX: usize = 22;
+const SWAP_CHAIN_GET_DESC_INDEX: usize = 12;
+const SWAP_CHAIN_RESIZE_TARGET_INDEX: usize = 14;
+const SWAP_CHAIN_GET_CONTAINING_OUTPUT_INDEX: usize = 15;
+
+const OUTPUT_RELEASE_INDEX: usize = 2;
+const OUTPUT_GET_DISPLAY_MODE_LIST_INDEX: usize = 8;
+const MAX_DISPLAY_MODE_COUNT: u32 = 16_384;
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 static FACTORY_SEEN: AtomicBool = AtomicBool::new(false);
 static SWAP_CHAIN_SEEN: AtomicBool = AtomicBool::new(false);
 static PRESENT_SEEN: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_PRESENT_SEEN: AtomicBool = AtomicBool::new(false);
+static DISPLAY_MODE_SEEN: AtomicBool = AtomicBool::new(false);
+static DISPLAY_MODE_ERROR_SEEN: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_VSYNC: AtomicBool = AtomicBool::new(true);
+static TARGET_REFRESH_RATE: AtomicU32 = AtomicU32::new(120);
 
 static CREATE_FACTORY_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static CREATE_FACTORY1_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
@@ -74,9 +90,53 @@ static CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_ORIGINAL: AtomicPtr<c_void> =
     AtomicPtr::new(ptr::null_mut());
 static CREATE_SWAP_CHAIN_FOR_COMPOSITION_ORIGINAL: AtomicPtr<c_void> =
     AtomicPtr::new(ptr::null_mut());
-static SWAP_CHAIN_QUERY_INTERFACE_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static PRESENT_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static PRESENT1_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static SET_FULLSCREEN_STATE_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static RESIZE_TARGET_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub fullscreen_vsync: bool,
+    pub refresh_rate: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Rational {
+    numerator: u32,
+    denominator: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct ModeDesc {
+    width: u32,
+    height: u32,
+    refresh_rate: Rational,
+    format: u32,
+    scanline_ordering: u32,
+    scaling: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SampleDesc {
+    count: u32,
+    quality: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SwapChainDesc {
+    buffer_desc: ModeDesc,
+    sample_desc: SampleDesc,
+    buffer_usage: u32,
+    buffer_count: u32,
+    output_window: *mut c_void,
+    windowed: i32,
+    swap_effect: u32,
+    flags: u32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,31 +184,6 @@ const IID_IDXGI_FACTORY7: Guid = guid(
     [0x84, 0xc1, 0xee, 0x9a, 0x7a, 0xfb, 0x20, 0xa8],
 );
 
-const IID_IDXGI_SWAP_CHAIN1: Guid = guid(
-    0x790a45f7,
-    0x0d42,
-    0x4876,
-    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
-);
-const IID_IDXGI_SWAP_CHAIN2: Guid = guid(
-    0xa8be2ac4,
-    0x199f,
-    0x4946,
-    [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7],
-);
-const IID_IDXGI_SWAP_CHAIN3: Guid = guid(
-    0x94d99bdb,
-    0xf1f8,
-    0x4ab0,
-    [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
-);
-const IID_IDXGI_SWAP_CHAIN4: Guid = guid(
-    0x3d585d5a,
-    0xbd4a,
-    0x489e,
-    [0xb1, 0xf4, 0x3d, 0xbc, 0xb6, 0x45, 0x2f, 0xfb],
-);
-
 const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
     Guid {
         data1,
@@ -158,8 +193,10 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
     }
 }
 
-pub unsafe fn install(logger: &Logger) -> Result<usize, String> {
+pub unsafe fn install(logger: &Logger, settings: Settings) -> Result<usize, String> {
     let _ = LOGGER.set(logger.clone());
+    FULLSCREEN_VSYNC.store(settings.fullscreen_vsync, Ordering::Release);
+    TARGET_REFRESH_RATE.store(settings.refresh_rate, Ordering::Release);
     let image = unsafe { Image::main_module()? };
     let mut installed = 0usize;
 
@@ -315,7 +352,7 @@ unsafe extern "system" fn create_swap_chain_hook(
         return -1;
     };
     let result = unsafe { function(this, device, description, swap_chain) };
-    unsafe { capture_swap_chain(result, swap_chain, false) };
+    unsafe { capture_swap_chain(result, swap_chain) };
     result
 }
 
@@ -344,7 +381,7 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
             swap_chain,
         )
     };
-    unsafe { capture_swap_chain(result, swap_chain, true) };
+    unsafe { capture_swap_chain(result, swap_chain) };
     result
 }
 
@@ -371,7 +408,7 @@ unsafe extern "system" fn create_swap_chain_for_core_window_hook(
             swap_chain,
         )
     };
-    unsafe { capture_swap_chain(result, swap_chain, true) };
+    unsafe { capture_swap_chain(result, swap_chain) };
     result
 }
 
@@ -388,11 +425,11 @@ unsafe extern "system" fn create_swap_chain_for_composition_hook(
         return -1;
     };
     let result = unsafe { function(this, device, description, restrict_to_output, swap_chain) };
-    unsafe { capture_swap_chain(result, swap_chain, true) };
+    unsafe { capture_swap_chain(result, swap_chain) };
     result
 }
 
-unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void, extended: bool) {
+unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void) {
     if result < S_OK_MINIMUM || output.is_null() {
         return;
     }
@@ -400,50 +437,18 @@ unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void, extended
     if swap_chain.is_null() {
         return;
     }
-    match unsafe { patch_swap_chain(swap_chain, extended) } {
+    match unsafe { patch_swap_chain(swap_chain) } {
         Ok(()) => log_once(
             &SWAP_CHAIN_SEEN,
-            "captured the game swap chain; exclusive-fullscreen Present will use SyncInterval=0",
+            "captured the game swap chain; fullscreen refresh-rate and VSync hooks are active",
         ),
         Err(error) => log(format!("cannot patch the game swap chain: {error}")),
     }
 }
 
-unsafe extern "system" fn swap_chain_query_interface_hook(
-    this: *mut c_void,
-    riid: *const Guid,
-    object: *mut *mut c_void,
-) -> HResult {
-    let Some(function) =
-        (unsafe { load_function::<QueryInterface>(&SWAP_CHAIN_QUERY_INTERFACE_ORIGINAL) })
-    else {
-        return -1;
-    };
-    let result = unsafe { function(this, riid, object) };
-    if result >= S_OK_MINIMUM && !riid.is_null() && !object.is_null() {
-        let object = unsafe { *object };
-        if !object.is_null()
-            && is_extended_swap_chain(unsafe { &*riid })
-            && let Err(error) = unsafe { patch_swap_chain(object, true) }
-        {
-            log(format!(
-                "cannot hook the queried IDXGISwapChain1+ interface: {error}"
-            ));
-        }
-    }
-    result
-}
-
-unsafe fn patch_swap_chain(swap_chain: *mut c_void, extended: bool) -> Result<(), String> {
+unsafe fn patch_swap_chain(swap_chain: *mut c_void) -> Result<(), String> {
     let vtable = unsafe { object_vtable(swap_chain)? };
     unsafe {
-        patch_vtable_slot(
-            vtable,
-            SWAP_CHAIN_QUERY_INTERFACE_INDEX,
-            swap_chain_query_interface_hook as *const () as *mut c_void,
-            &SWAP_CHAIN_QUERY_INTERFACE_ORIGINAL,
-            "IDXGISwapChain::QueryInterface",
-        )?;
         patch_vtable_slot(
             vtable,
             SWAP_CHAIN_PRESENT_INDEX,
@@ -451,17 +456,20 @@ unsafe fn patch_swap_chain(swap_chain: *mut c_void, extended: bool) -> Result<()
             &PRESENT_ORIGINAL,
             "IDXGISwapChain::Present",
         )?;
-    }
-    if extended {
-        unsafe {
-            patch_vtable_slot(
-                vtable,
-                SWAP_CHAIN_PRESENT1_INDEX,
-                present1_hook as *const () as *mut c_void,
-                &PRESENT1_ORIGINAL,
-                "IDXGISwapChain1::Present1",
-            )?;
-        }
+        patch_vtable_slot(
+            vtable,
+            SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX,
+            set_fullscreen_state_hook as *const () as *mut c_void,
+            &SET_FULLSCREEN_STATE_ORIGINAL,
+            "IDXGISwapChain::SetFullscreenState",
+        )?;
+        patch_vtable_slot(
+            vtable,
+            SWAP_CHAIN_RESIZE_TARGET_INDEX,
+            resize_target_hook as *const () as *mut c_void,
+            &RESIZE_TARGET_ORIGINAL,
+            "IDXGISwapChain::ResizeTarget",
+        )?;
     }
     Ok(())
 }
@@ -475,24 +483,260 @@ unsafe extern "system" fn present_hook(
         return -1;
     };
     let fullscreen = unsafe { is_fullscreen(this) };
-    let effective_interval = if fullscreen { 0 } else { sync_interval };
-    log_first_present(sync_interval, effective_interval, fullscreen, false);
+    let effective_interval = if fullscreen {
+        u32::from(FULLSCREEN_VSYNC.load(Ordering::Acquire))
+    } else {
+        sync_interval
+    };
+    log_first_present(sync_interval, effective_interval, fullscreen);
     unsafe { function(this, effective_interval, flags) }
 }
 
-unsafe extern "system" fn present1_hook(
+unsafe extern "system" fn set_fullscreen_state_hook(
     this: *mut c_void,
-    sync_interval: u32,
-    flags: u32,
-    parameters: *const c_void,
+    fullscreen: i32,
+    target: *mut c_void,
 ) -> HResult {
-    let Some(function) = (unsafe { load_function::<Present1>(&PRESENT1_ORIGINAL) }) else {
+    let Some(function) =
+        (unsafe { load_function::<SetFullscreenState>(&SET_FULLSCREEN_STATE_ORIGINAL) })
+    else {
         return -1;
     };
-    let fullscreen = unsafe { is_fullscreen(this) };
-    let effective_interval = if fullscreen { 0 } else { sync_interval };
-    log_first_present(sync_interval, effective_interval, fullscreen, true);
-    unsafe { function(this, effective_interval, flags, parameters) }
+    let result = unsafe { function(this, fullscreen, target) };
+    if result >= S_OK_MINIMUM
+        && fullscreen != 0
+        && let Err(error) = unsafe { apply_preferred_display_mode(this) }
+    {
+        log_display_mode_error_once(format!(
+            "cannot apply the preferred mode after SetFullscreenState: {error}"
+        ));
+    }
+    result
+}
+
+unsafe extern "system" fn resize_target_hook(
+    this: *mut c_void,
+    requested: *const ModeDesc,
+) -> HResult {
+    let Some(function) = (unsafe { load_function::<ResizeTarget>(&RESIZE_TARGET_ORIGINAL) }) else {
+        return -1;
+    };
+    if requested.is_null() {
+        return unsafe { function(this, requested) };
+    }
+
+    match unsafe { preferred_display_mode(this, *requested) } {
+        Ok(mode) => {
+            let result = unsafe { function(this, &mode) };
+            if result >= S_OK_MINIMUM {
+                log_display_mode_once(&mode, "ResizeTarget");
+            } else {
+                log_display_mode_error_once(format!(
+                    "ResizeTarget rejected the selected {}x{} mode at {:.3} Hz (HRESULT 0x{:08X})",
+                    mode.width,
+                    mode.height,
+                    refresh_hz(mode.refresh_rate).unwrap_or_default(),
+                    result as u32
+                ));
+            }
+            result
+        }
+        Err(error) => {
+            log_display_mode_error_once(format!(
+                "cannot select a preferred mode during ResizeTarget: {error}; using the game's mode"
+            ));
+            unsafe { function(this, requested) }
+        }
+    }
+}
+
+unsafe fn apply_preferred_display_mode(swap_chain: *mut c_void) -> Result<(), String> {
+    let description = unsafe { swap_chain_description(swap_chain)? };
+    let mode = unsafe { preferred_display_mode(swap_chain, description.buffer_desc)? };
+    let current_hz = refresh_hz(description.buffer_desc.refresh_rate);
+    let selected_hz = refresh_hz(mode.refresh_rate)
+        .ok_or_else(|| "selected mode has an invalid refresh-rate ratio".to_owned())?;
+
+    if current_hz.is_some_and(|current| (current - selected_hz).abs() < 0.01) {
+        log_display_mode_once(&mode, "SetFullscreenState (already active)");
+        return Ok(());
+    }
+
+    let function = unsafe { load_function::<ResizeTarget>(&RESIZE_TARGET_ORIGINAL) }
+        .ok_or_else(|| "ResizeTarget original function is unavailable".to_owned())?;
+    let result = unsafe { function(swap_chain, &mode) };
+    if result < S_OK_MINIMUM {
+        return Err(format!(
+            "ResizeTarget returned HRESULT 0x{:08X} for {}x{} at {:.3} Hz",
+            result as u32, mode.width, mode.height, selected_hz
+        ));
+    }
+    log_display_mode_once(&mode, "SetFullscreenState");
+    Ok(())
+}
+
+unsafe fn preferred_display_mode(
+    swap_chain: *mut c_void,
+    mut requested: ModeDesc,
+) -> Result<ModeDesc, String> {
+    if requested.width == 0 || requested.height == 0 || requested.format == 0 {
+        let current = unsafe { swap_chain_description(swap_chain)? }.buffer_desc;
+        if requested.width == 0 {
+            requested.width = current.width;
+        }
+        if requested.height == 0 {
+            requested.height = current.height;
+        }
+        if requested.format == 0 {
+            requested.format = current.format;
+        }
+    }
+    if requested.width == 0 || requested.height == 0 || requested.format == 0 {
+        return Err("swap-chain mode has zero width, height, or format".to_owned());
+    }
+
+    let output = unsafe { containing_output(swap_chain)? };
+    let selection = unsafe { select_mode_from_output(output, requested) };
+    unsafe { release_com_object(output) };
+    selection
+}
+
+unsafe fn swap_chain_description(swap_chain: *mut c_void) -> Result<SwapChainDesc, String> {
+    let function: GetSwapChainDesc =
+        unsafe { vtable_function(swap_chain, SWAP_CHAIN_GET_DESC_INDEX)? };
+    let mut description = SwapChainDesc::default();
+    let result = unsafe { function(swap_chain, &mut description) };
+    if result < S_OK_MINIMUM {
+        Err(format!(
+            "IDXGISwapChain::GetDesc returned HRESULT 0x{:08X}",
+            result as u32
+        ))
+    } else {
+        Ok(description)
+    }
+}
+
+unsafe fn containing_output(swap_chain: *mut c_void) -> Result<*mut c_void, String> {
+    let function: GetContainingOutput =
+        unsafe { vtable_function(swap_chain, SWAP_CHAIN_GET_CONTAINING_OUTPUT_INDEX)? };
+    let mut output = ptr::null_mut();
+    let result = unsafe { function(swap_chain, &mut output) };
+    if result < S_OK_MINIMUM || output.is_null() {
+        Err(format!(
+            "IDXGISwapChain::GetContainingOutput returned HRESULT 0x{:08X}",
+            result as u32
+        ))
+    } else {
+        Ok(output)
+    }
+}
+
+unsafe fn select_mode_from_output(
+    output: *mut c_void,
+    requested: ModeDesc,
+) -> Result<ModeDesc, String> {
+    let function: GetDisplayModeList =
+        unsafe { vtable_function(output, OUTPUT_GET_DISPLAY_MODE_LIST_INDEX)? };
+    let mut count = 0u32;
+    let result = unsafe { function(output, requested.format, 0, &mut count, ptr::null_mut()) };
+    if result < S_OK_MINIMUM {
+        return Err(format!(
+            "IDXGIOutput::GetDisplayModeList(count) returned HRESULT 0x{:08X}",
+            result as u32
+        ));
+    }
+    if count == 0 || count > MAX_DISPLAY_MODE_COUNT {
+        return Err(format!("display reported an invalid mode count of {count}"));
+    }
+
+    let mut modes = vec![ModeDesc::default(); count as usize];
+    let result = unsafe { function(output, requested.format, 0, &mut count, modes.as_mut_ptr()) };
+    if result < S_OK_MINIMUM {
+        return Err(format!(
+            "IDXGIOutput::GetDisplayModeList(data) returned HRESULT 0x{:08X}",
+            result as u32
+        ));
+    }
+    modes.truncate((count as usize).min(modes.len()));
+
+    let target = f64::from(TARGET_REFRESH_RATE.load(Ordering::Acquire));
+    select_closest_mode(&modes, requested, target)
+}
+
+fn select_closest_mode(
+    modes: &[ModeDesc],
+    requested: ModeDesc,
+    target: f64,
+) -> Result<ModeDesc, String> {
+    let mut best: Option<(ModeDesc, f64, f64)> = None;
+    for &mode in modes {
+        if mode.width != requested.width || mode.height != requested.height {
+            continue;
+        }
+        let Some(hz) = refresh_hz(mode.refresh_rate) else {
+            continue;
+        };
+        let difference = (hz - target).abs();
+        let replace = best.as_ref().is_none_or(|(_, best_hz, best_difference)| {
+            difference < *best_difference - 0.000_1
+                || ((difference - *best_difference).abs() < 0.000_1 && hz > *best_hz)
+        });
+        if replace {
+            best = Some((mode, hz, difference));
+        }
+    }
+
+    best.map(|(mode, _, _)| mode).ok_or_else(|| {
+        format!(
+            "display has no enumerated {}x{} mode for DXGI format {}",
+            requested.width, requested.height, requested.format
+        )
+    })
+}
+
+unsafe fn release_com_object(object: *mut c_void) {
+    if let Ok(function) = unsafe { vtable_function::<Release>(object, OUTPUT_RELEASE_INDEX) } {
+        let _ = unsafe { function(object) };
+    }
+}
+
+unsafe fn vtable_function<T: Copy>(object: *mut c_void, index: usize) -> Result<T, String> {
+    let vtable = unsafe { object_vtable(object)? };
+    let pointer = unsafe { *vtable.add(index) };
+    if pointer.is_null() {
+        Err(format!("COM vtable entry {index} is null"))
+    } else {
+        Ok(unsafe { mem::transmute_copy::<*mut c_void, T>(&pointer) })
+    }
+}
+
+fn refresh_hz(refresh_rate: Rational) -> Option<f64> {
+    (refresh_rate.numerator != 0 && refresh_rate.denominator != 0)
+        .then(|| f64::from(refresh_rate.numerator) / f64::from(refresh_rate.denominator))
+}
+
+fn log_display_mode_once(mode: &ModeDesc, source: &str) {
+    if DISPLAY_MODE_SEEN
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        log(format!(
+            "selected {}x{} exclusive-fullscreen mode at {:.3} Hz via {source} (requested {} Hz)",
+            mode.width,
+            mode.height,
+            refresh_hz(mode.refresh_rate).unwrap_or_default(),
+            TARGET_REFRESH_RATE.load(Ordering::Acquire)
+        ));
+    }
+}
+
+fn log_display_mode_error_once(message: impl AsRef<str>) {
+    if DISPLAY_MODE_ERROR_SEEN
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        log(message);
+    }
 }
 
 unsafe fn is_fullscreen(swap_chain: *mut c_void) -> bool {
@@ -509,14 +753,13 @@ unsafe fn is_fullscreen(swap_chain: *mut c_void) -> bool {
         && fullscreen != 0
 }
 
-fn log_first_present(original: u32, effective: u32, fullscreen: bool, present1: bool) {
+fn log_first_present(original: u32, effective: u32, fullscreen: bool) {
     if PRESENT_SEEN
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
         log(format!(
-            "first {} intercepted: fullscreen={fullscreen}, SyncInterval {original} -> {effective}",
-            if present1 { "Present1" } else { "Present" }
+            "first Present intercepted: fullscreen={fullscreen}, SyncInterval {original} -> {effective}"
         ));
     }
     if fullscreen
@@ -525,8 +768,7 @@ fn log_first_present(original: u32, effective: u32, fullscreen: bool, present1: 
             .is_ok()
     {
         log(format!(
-            "exclusive fullscreen detected: {} SyncInterval {original} -> {effective}",
-            if present1 { "Present1" } else { "Present" }
+            "exclusive fullscreen detected: Present SyncInterval {original} -> {effective}"
         ));
     }
 }
@@ -587,16 +829,6 @@ fn is_extended_factory(riid: &Guid) -> bool {
         IID_IDXGI_FACTORY5,
         IID_IDXGI_FACTORY6,
         IID_IDXGI_FACTORY7,
-    ]
-    .contains(riid)
-}
-
-fn is_extended_swap_chain(riid: &Guid) -> bool {
-    [
-        IID_IDXGI_SWAP_CHAIN1,
-        IID_IDXGI_SWAP_CHAIN2,
-        IID_IDXGI_SWAP_CHAIN3,
-        IID_IDXGI_SWAP_CHAIN4,
     ]
     .contains(riid)
 }
@@ -771,6 +1003,20 @@ mod tests {
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
+    fn mode(width: u32, height: u32, numerator: u32, denominator: u32) -> ModeDesc {
+        ModeDesc {
+            width,
+            height,
+            refresh_rate: Rational {
+                numerator,
+                denominator,
+            },
+            format: 28,
+            scanline_ordering: 0,
+            scaling: 0,
+        }
+    }
+
     #[test]
     fn identifies_extended_factory_interfaces() {
         assert!(is_extended_factory(&IID_IDXGI_FACTORY4));
@@ -783,9 +1029,36 @@ mod tests {
     }
 
     #[test]
-    fn identifies_extended_swap_chain_interfaces() {
-        assert!(is_extended_swap_chain(&IID_IDXGI_SWAP_CHAIN1));
-        assert!(is_extended_swap_chain(&IID_IDXGI_SWAP_CHAIN4));
+    fn dxgi_struct_layout_matches_the_windows_abi() {
+        assert_eq!(mem::size_of::<Rational>(), 8);
+        assert_eq!(mem::size_of::<ModeDesc>(), 28);
+        assert_eq!(mem::size_of::<SwapChainDesc>(), 72);
+        assert_eq!(mem::offset_of!(SwapChainDesc, output_window), 48);
+        assert_eq!(mem::offset_of!(SwapChainDesc, windowed), 56);
+    }
+
+    #[test]
+    fn chooses_the_supported_refresh_rate_closest_to_the_target() {
+        let requested = mode(2560, 1440, 60, 1);
+        let modes = [
+            mode(1920, 1080, 120, 1),
+            mode(2560, 1440, 60, 1),
+            mode(2560, 1440, 120_000, 1001),
+            mode(2560, 1440, 144, 1),
+        ];
+
+        let selected = select_closest_mode(&modes, requested, 120.0).unwrap();
+        assert_eq!(selected.refresh_rate.numerator, 120_000);
+        assert_eq!(selected.refresh_rate.denominator, 1001);
+    }
+
+    #[test]
+    fn refresh_rate_ties_prefer_the_higher_mode() {
+        let requested = mode(1920, 1080, 60, 1);
+        let modes = [mode(1920, 1080, 100, 1), mode(1920, 1080, 140, 1)];
+
+        let selected = select_closest_mode(&modes, requested, 120.0).unwrap();
+        assert_eq!(selected.refresh_rate.numerator, 140);
     }
 
     #[test]
