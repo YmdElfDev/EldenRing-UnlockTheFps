@@ -13,6 +13,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::atomic::{AtomicPtr, AtomicU8, Ordering},
+    time::Instant,
 };
 
 use config::Config;
@@ -22,6 +23,7 @@ use windows::Module;
 const DLL_PROCESS_ATTACH: u32 = 1;
 const PATCH_ATTEMPTS: u32 = 30;
 const PATCH_RETRY_DELAY_MS: u32 = 500;
+const INITIALIZER_WAIT_TIMEOUT_MS: u32 = PATCH_ATTEMPTS * PATCH_RETRY_DELAY_MS + 5_000;
 
 // 0 = not started, 1 = running, 2 = succeeded, 3 = failed.
 static INIT_STATE: AtomicU8 = AtomicU8::new(0);
@@ -43,12 +45,30 @@ pub unsafe extern "system" fn DllMain(module: Module, reason: u32, _reserved: *m
     1
 }
 
-/// Optional ModEngine3 initializer. The DLL also initializes automatically when loaded,
-/// so the simple `[[natives]]` configuration does not need to name this function.
+/// ModEngine3 initializer used by the exclusive-fullscreen experiment.
+///
+/// `DllMain` starts the background worker for compatibility with the simple native
+/// configuration. When ModEngine3 names this export explicitly, waiting here guarantees that
+/// `before_game_main` does not return until the frame-rate and refresh-rate patches are applied.
 #[unsafe(no_mangle)]
 pub extern "C" fn unlock_the_fps_init() -> bool {
     start_initialization();
-    INIT_STATE.load(Ordering::Acquire) != 3
+    wait_for_initialization()
+}
+
+fn wait_for_initialization() -> bool {
+    let started = Instant::now();
+
+    loop {
+        match INIT_STATE.load(Ordering::Acquire) {
+            2 => return true,
+            3 => return false,
+            _ if started.elapsed().as_millis() >= u128::from(INITIALIZER_WAIT_TIMEOUT_MS) => {
+                return false;
+            }
+            _ => windows::sleep(1),
+        }
+    }
 }
 
 fn start_initialization() {
