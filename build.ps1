@@ -39,6 +39,10 @@ try {
             Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UnlockTheFps.zh-CN.ini') -Destination $DestinationChineseIni
         }
 
+        foreach ($Document in @('README.txt', 'README.zh-CN.txt', 'LICENSE.md', 'THIRD_PARTY_NOTICES.md')) {
+            Copy-Item -LiteralPath (Join-Path $ProjectRoot $Document) -Destination (Join-Path $Destination $Document) -Force
+        }
+
         Write-Host "Deployed to $Destination"
     }
 } finally {
