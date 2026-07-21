@@ -46,7 +46,7 @@ pub unsafe extern "system" fn DllMain(module: Module, reason: u32, _reserved: *m
     1
 }
 
-/// ModEngine3 initializer used by the exclusive-fullscreen experiment.
+/// ModEngine3 initializer used by the exclusive-fullscreen integration.
 ///
 /// `DllMain` starts the background worker for compatibility with the simple native
 /// configuration. When ModEngine3 names this export explicitly, waiting here guarantees that

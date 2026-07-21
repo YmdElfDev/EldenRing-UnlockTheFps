@@ -1,11 +1,13 @@
 # UnlockTheFps
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 `UnlockTheFps.dll` is a 64-bit Rust native mod for Elden Ring and ModEngine3. It ports the
 frame-time and fullscreen refresh-rate memory patches from
 [`luca2040/EldenRingAutoFPSUnlocker`](https://github.com/luca2040/EldenRingAutoFPSUnlocker)
 into the game process.
 
-This branch is an exclusive-fullscreen high-refresh-rate VSync experiment. In addition to
+The mainline version supports high-refresh-rate VSync in exclusive fullscreen. In addition to
 applying the memory patches synchronously in ModEngine3's `before_game_main` phase, it captures
 the game's DXGI swap chain, selects the supported fullscreen display mode closest to the
 configured refresh rate, and controls the fullscreen `Present` synchronization interval.
@@ -13,10 +15,11 @@ Windowed and borderless presentation keep the interval selected by the game.
 
 The repository keeps three user-facing versions:
 
-- `main`: frame-rate and 60 Hz memory patches; the driver must override the game's VSync.
-- `working/fullscreen-vsync-off`: verified process-local VSync-off behavior in exclusive
+- `main`: verified high-refresh-rate VSync support in exclusive fullscreen.
+- `legacy/manual-driver-vsync-off`: initial memory-patch version; the driver must override the
+  game's VSync.
+- `legacy/process-local-vsync-off`: verified process-local VSync-off behavior in exclusive
   fullscreen.
-- `experiment/fullscreen-high-refresh-vsync`: this high-refresh-rate VSync experiment.
 
 ## Build and deploy
 
@@ -32,6 +35,7 @@ overwriting an existing INI:
 ```text
 mods/eldenring/UnlockTheFps/UnlockTheFps.dll
 mods/eldenring/UnlockTheFps/UnlockTheFps.ini
+mods/eldenring/UnlockTheFps/UnlockTheFps.zh-CN.ini
 ```
 
 Use `./build.ps1 -NoDeploy` to build only.
@@ -44,7 +48,7 @@ After moving the source project elsewhere, pass the ModEngine3 directory explici
 
 ## ModEngine3 configuration
 
-For the exclusive-fullscreen experiment, early loading and the named initializer are required:
+For exclusive-fullscreen support, early loading and the named initializer are required:
 
 ```toml
 [[natives]]
@@ -62,6 +66,9 @@ the background patch worker to finish before ModEngine3 lets the game continue. 
 configuration remains compatible, but it does not provide this ordering guarantee.
 
 ## INI
+
+The DLL reads only the file named `UnlockTheFps.ini`. `UnlockTheFps.zh-CN.ini` is a translated
+reference with identical keys; copy its comments and values into `UnlockTheFps.ini` if desired.
 
 ```ini
 [FRAMERATE]
@@ -101,7 +108,7 @@ the VSync ceiling. With a 165 FPS limit and an actual 120 Hz synchronized mode, 
 limits presentation to at most 120 FPS. Exact 165 Hz VSync is possible only when the current
 display configuration exposes a 165 Hz mode.
 
-## Fullscreen VSync experiment
+## Fullscreen VSync
 
 Early synchronous patching alone was verified to leave exclusive fullscreen at 60 FPS when the
 driver honors the application setting. A later process-local VSync-off hook was verified to
@@ -118,6 +125,13 @@ All changes made by this DLL are in the current game process. Launching the offi
 ModEngine3 leaves the original frame limit and VSync behavior intact.
 
 Do not use memory-patching mods with Easy Anti-Cheat or in the official online mode.
+
+## License
+
+This project is distributed under the MIT License. The project integration and new DXGI code are
+copyright (c) 2026 YmdElf. The original copyright and permission notice for the adapted
+Luca2040 code are retained as required by the MIT License; additional upstream attribution is in
+`THIRD_PARTY_NOTICES.md`.
 
 ## Implementation notes
 

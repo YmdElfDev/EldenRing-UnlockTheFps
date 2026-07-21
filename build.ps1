@@ -34,6 +34,11 @@ try {
             Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UnlockTheFps.ini') -Destination $DestinationIni
         }
 
+        $DestinationChineseIni = Join-Path $Destination 'UnlockTheFps.zh-CN.ini'
+        if (-not (Test-Path -LiteralPath $DestinationChineseIni)) {
+            Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UnlockTheFps.zh-CN.ini') -Destination $DestinationChineseIni
+        }
+
         Write-Host "Deployed to $Destination"
     }
 } finally {
