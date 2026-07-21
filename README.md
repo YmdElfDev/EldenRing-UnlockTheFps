@@ -75,9 +75,31 @@ fullscreen_refresh_rate = 0
 the game's fullscreen 60 Hz constant and does not change the Windows desktop refresh rate.
 `fullscreen_vsync` selects a fullscreen `SyncInterval` of 1 when enabled and 0 when disabled.
 `fullscreen_refresh_rate = 0` uses `target_framerate` as the requested display refresh rate;
-otherwise it accepts an integer from 10 through 1000. The closest enumerated mode for the game's
-current resolution and DXGI format is selected, so fractional modes such as 119.88 Hz remain
-valid.
+otherwise it accepts an integer from 10 through 1000. Both forms specify a request, not a
+guaranteed exact mode. The closest enumerated mode for the game's current resolution and DXGI
+format is selected, so fractional modes such as 119.88 or 240.016 Hz remain valid.
+
+### Requested and actual refresh rates
+
+The mod cannot create a display mode that DXGI and the graphics driver do not advertise. The
+available list depends on the monitor EDID, resolution, connection bandwidth, GPU driver, pixel
+format, HDR/color-depth settings, and sometimes DSC. A refresh rate shown at another resolution
+or under different display settings may therefore be unavailable to the game.
+
+Selection uses the smallest absolute difference from the request. For example, if 3840x2160
+offers 120.000 and 240.016 Hz but no 144 or 165 Hz mode:
+
+- a 120 Hz request selects 120.000 Hz;
+- a 165 Hz request selects 120.000 Hz, because the differences are 45 and about 75 Hz;
+- a 240 Hz request selects 240.016 Hz.
+
+If two modes are equally close, the higher mode is preferred. The authoritative result is the
+`selected ... mode at ... Hz` line in `UnlockTheFps.log`.
+
+`target_framerate` remains the game's software frame limit, while the selected display mode is
+the VSync ceiling. With a 165 FPS limit and an actual 120 Hz synchronized mode, VSync therefore
+limits presentation to at most 120 FPS. Exact 165 Hz VSync is possible only when the current
+display configuration exposes a 165 Hz mode.
 
 ## Fullscreen VSync experiment
 
@@ -87,7 +109,7 @@ reach 120 FPS, proving that the remaining cap comes from the fullscreen presenta
 branch hooks `ResizeTarget` and `SetFullscreenState`, enumerates modes with
 `IDXGIOutput::GetDisplayModeList`, and keeps `SyncInterval=1` when fullscreen VSync is enabled.
 
-If the configured resolution has no exact 120 Hz mode, the closest supported refresh rate is
+If the configured resolution has no exact requested mode, the closest supported refresh rate is
 used and recorded in `UnlockTheFps.log`. A fixed-refresh display that supports 60 and 144 Hz but
 not 120 Hz cannot provide perfectly even traditional 120 Hz VSync; VRR displays do not have the
 same cadence limitation.
