@@ -3,6 +3,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr,
+    sync::atomic::{AtomicPtr, Ordering},
 };
 
 pub type Module = *mut c_void;
@@ -10,6 +11,8 @@ pub type Handle = *mut c_void;
 pub type ThreadStart = unsafe extern "system" fn(*mut c_void) -> u32;
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -26,6 +29,11 @@ unsafe extern "system" {
     fn FlushInstructionCache(process: Handle, base_address: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> Handle;
     fn GetModuleFileNameW(module: Module, filename: *mut u16, size: u32) -> u32;
+    fn GetModuleHandleExW(
+        flags: u32,
+        module_name_or_address: *const u16,
+        module: *mut Module,
+    ) -> i32;
     fn GetModuleHandleW(module_name: *const u16) -> Module;
     fn Sleep(milliseconds: u32);
     fn VirtualProtect(
@@ -69,6 +77,28 @@ pub unsafe fn main_module() -> Result<Module, String> {
         Err("GetModuleHandleW(NULL) failed".to_owned())
     } else {
         Ok(module)
+    }
+}
+
+pub unsafe fn address_is_in_module(address: *const c_void, module_name: &str) -> bool {
+    if address.is_null() {
+        return false;
+    }
+
+    let wide_name = module_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let expected = unsafe { GetModuleHandleW(wide_name.as_ptr()) };
+    if expected.is_null() {
+        return false;
+    }
+
+    let mut actual = ptr::null_mut();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    unsafe {
+        GetModuleHandleExW(flags, address.cast::<u16>(), &mut actual) != 0 && actual == expected
     }
 }
 
@@ -131,4 +161,18 @@ pub unsafe fn write_memory(address: *mut u8, bytes: &[u8]) -> Result<(), String>
 
 pub unsafe fn write_pointer(address: *mut *mut c_void, value: *mut c_void) -> Result<(), String> {
     unsafe { write_memory(address.cast(), &usize::to_ne_bytes(value as usize)) }
+}
+
+pub unsafe fn compare_exchange_pointer(
+    address: *mut *mut c_void,
+    expected: *mut c_void,
+    replacement: *mut c_void,
+) -> Result<bool, String> {
+    if address.is_null() || !address.is_aligned() {
+        return Err("invalid atomic pointer slot".to_owned());
+    }
+    let atomic = unsafe { AtomicPtr::from_ptr(address) };
+    Ok(atomic
+        .compare_exchange(expected, replacement, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok())
 }

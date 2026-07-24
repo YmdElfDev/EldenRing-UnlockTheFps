@@ -2,8 +2,8 @@ use std::{
     ffi::c_void,
     mem, ptr,
     sync::{
-        OnceLock,
-        atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering},
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
@@ -60,6 +60,8 @@ const FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX: usize = 15;
 const FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX: usize = 16;
 const FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX: usize = 24;
 
+const UNKNOWN_RELEASE_INDEX: usize = 2;
+const SWAP_CHAIN_QUERY_INTERFACE_INDEX: usize = 0;
 const SWAP_CHAIN_PRESENT_INDEX: usize = 8;
 const SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX: usize = 10;
 const SWAP_CHAIN_GET_FULLSCREEN_STATE_INDEX: usize = 11;
@@ -67,7 +69,21 @@ const SWAP_CHAIN_GET_DESC_INDEX: usize = 12;
 const SWAP_CHAIN_RESIZE_TARGET_INDEX: usize = 14;
 const SWAP_CHAIN_GET_CONTAINING_OUTPUT_INDEX: usize = 15;
 
-const OUTPUT_RELEASE_INDEX: usize = 2;
+const FACTORY_VTABLE_LEN: usize = 12;
+const FACTORY1_VTABLE_LEN: usize = 14;
+const FACTORY2_VTABLE_LEN: usize = 25;
+const FACTORY3_VTABLE_LEN: usize = 26;
+const FACTORY4_VTABLE_LEN: usize = 28;
+const FACTORY5_VTABLE_LEN: usize = 29;
+const FACTORY6_VTABLE_LEN: usize = 30;
+const FACTORY7_VTABLE_LEN: usize = 32;
+
+const SWAP_CHAIN_VTABLE_LEN: usize = 18;
+const SWAP_CHAIN1_VTABLE_LEN: usize = 29;
+const SWAP_CHAIN2_VTABLE_LEN: usize = 36;
+const SWAP_CHAIN3_VTABLE_LEN: usize = 40;
+const SWAP_CHAIN4_VTABLE_LEN: usize = 41;
+
 const OUTPUT_GET_DISPLAY_MODE_LIST_INDEX: usize = 8;
 const MAX_DISPLAY_MODE_COUNT: u32 = 16_384;
 
@@ -83,21 +99,45 @@ static TARGET_REFRESH_RATE: AtomicU32 = AtomicU32::new(120);
 
 static CREATE_FACTORY_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static CREATE_FACTORY1_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static FACTORY_QUERY_INTERFACE_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static CREATE_SWAP_CHAIN_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static CREATE_SWAP_CHAIN_FOR_HWND_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_ORIGINAL: AtomicPtr<c_void> =
-    AtomicPtr::new(ptr::null_mut());
-static CREATE_SWAP_CHAIN_FOR_COMPOSITION_ORIGINAL: AtomicPtr<c_void> =
-    AtomicPtr::new(ptr::null_mut());
-static PRESENT_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static SET_FULLSCREEN_STATE_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-static RESIZE_TARGET_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static SHADOW_INSTALL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SHADOW_RECORDS: AtomicPtr<ShadowRecord> = AtomicPtr::new(ptr::null_mut());
 
 #[derive(Clone, Copy)]
 pub struct Settings {
     pub fullscreen_vsync: bool,
     pub refresh_rate: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShadowKind {
+    Factory,
+    SwapChain,
+}
+
+struct ShadowRecord {
+    object: usize,
+    kind: ShadowKind,
+    // Records and vtables intentionally live until process exit. Release only
+    // retires the address so allocator reuse cannot inherit an old hook chain.
+    active: AtomicBool,
+    entry_count: AtomicUsize,
+    root_original_vtable: usize,
+    live_root_slots: AtomicBool,
+    originals: AtomicPtr<c_void>,
+    generations: AtomicPtr<ShadowGeneration>,
+    next: *mut ShadowRecord,
+}
+
+struct ShadowGeneration {
+    vtable: usize,
+    entry_count: usize,
+    next: *mut ShadowGeneration,
+}
+
+struct VtableHook {
+    index: usize,
+    replacement: *mut c_void,
+    name: &'static str,
 }
 
 #[repr(C)]
@@ -147,6 +187,18 @@ struct Guid {
     data4: [u8; 8],
 }
 
+const IID_IDXGI_FACTORY: Guid = guid(
+    0x7b7166ec,
+    0x21c7,
+    0x44ae,
+    [0xb2, 0x1a, 0xc9, 0xae, 0x32, 0x1a, 0xe3, 0x69],
+);
+const IID_IDXGI_FACTORY1: Guid = guid(
+    0x770aae78,
+    0xf26f,
+    0x4dba,
+    [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87],
+);
 const IID_IDXGI_FACTORY2: Guid = guid(
     0x50c83a1c,
     0xe072,
@@ -182,6 +234,37 @@ const IID_IDXGI_FACTORY7: Guid = guid(
     0x76db,
     0x44da,
     [0x84, 0xc1, 0xee, 0x9a, 0x7a, 0xfb, 0x20, 0xa8],
+);
+
+const IID_IDXGI_SWAP_CHAIN: Guid = guid(
+    0x310d36a0,
+    0xd2e7,
+    0x4c0a,
+    [0xaa, 0x04, 0x6a, 0x9d, 0x23, 0xb8, 0x88, 0x6a],
+);
+const IID_IDXGI_SWAP_CHAIN1: Guid = guid(
+    0x790a45f7,
+    0x0d42,
+    0x4876,
+    [0x98, 0x3a, 0x0a, 0x55, 0xcf, 0xe6, 0xf4, 0xaa],
+);
+const IID_IDXGI_SWAP_CHAIN2: Guid = guid(
+    0xa8be2ac4,
+    0x199f,
+    0x4946,
+    [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7],
+);
+const IID_IDXGI_SWAP_CHAIN3: Guid = guid(
+    0x94d99bdb,
+    0xf1f8,
+    0x4ab0,
+    [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1],
+);
+const IID_IDXGI_SWAP_CHAIN4: Guid = guid(
+    0x3d585d5a,
+    0xbd4a,
+    0x489e,
+    [0xb1, 0xf4, 0x3d, 0xbc, 0xb6, 0x45, 0x2f, 0xfb],
 );
 
 const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
@@ -248,20 +331,22 @@ unsafe fn create_factory_common(
         return -1;
     };
     let result = unsafe { function(riid, factory) };
-    if result >= S_OK_MINIMUM && !factory.is_null() {
+    if result >= S_OK_MINIMUM && !riid.is_null() && !factory.is_null() {
         let object = unsafe { *factory };
         if !object.is_null() {
-            let extended = !riid.is_null() && is_extended_factory(unsafe { &*riid });
-            match unsafe { patch_factory(object, extended) } {
-                Ok(()) => log_once(
-                    &FACTORY_SEEN,
-                    if extended {
-                        "captured and hooked an IDXGIFactory2+ object"
-                    } else {
-                        "captured and hooked an IDXGIFactory/IDXGIFactory1 object"
-                    },
-                ),
-                Err(error) => log(format!("cannot hook the DXGI factory: {error}")),
+            let interface = unsafe { &*riid };
+            if let Some(entry_count) = factory_vtable_len(interface) {
+                match unsafe { patch_factory(object, entry_count) } {
+                    Ok(()) => log_once(
+                        &FACTORY_SEEN,
+                        "captured the game's DXGI factory with an object-local shadow vtable",
+                    ),
+                    Err(error) => log(format!("cannot hook the DXGI factory: {error}")),
+                }
+            } else {
+                log(
+                    "DXGI factory creation returned an unrecognized interface; leaving it unmodified",
+                );
             }
         }
     }
@@ -273,72 +358,74 @@ unsafe extern "system" fn factory_query_interface_hook(
     riid: *const Guid,
     object: *mut *mut c_void,
 ) -> HResult {
-    let Some(function) =
-        (unsafe { load_function::<QueryInterface>(&FACTORY_QUERY_INTERFACE_ORIGINAL) })
-    else {
+    let Some(function) = (unsafe {
+        load_object_function::<QueryInterface>(
+            this,
+            ShadowKind::Factory,
+            FACTORY_QUERY_INTERFACE_INDEX,
+        )
+    }) else {
         return -1;
     };
     let result = unsafe { function(this, riid, object) };
     if result >= S_OK_MINIMUM && !riid.is_null() && !object.is_null() {
         let object = unsafe { *object };
-        if !object.is_null()
-            && is_extended_factory(unsafe { &*riid })
-            && let Err(error) = unsafe { patch_factory(object, true) }
-        {
-            log(format!(
-                "cannot hook the queried IDXGIFactory2+ interface: {error}"
-            ));
+        if !object.is_null() {
+            let interface = unsafe { &*riid };
+            if let Some(entry_count) = factory_vtable_len(interface)
+                && let Err(error) = unsafe { patch_factory(object, entry_count) }
+            {
+                log(format!(
+                    "cannot hook the queried DXGI factory interface: {error}"
+                ));
+            }
         }
     }
     result
 }
 
-unsafe fn patch_factory(factory: *mut c_void, extended: bool) -> Result<(), String> {
-    let vtable = unsafe { object_vtable(factory)? };
-    unsafe {
-        patch_vtable_slot(
-            vtable,
-            FACTORY_QUERY_INTERFACE_INDEX,
-            factory_query_interface_hook as *const () as *mut c_void,
-            &FACTORY_QUERY_INTERFACE_ORIGINAL,
-            "IDXGIFactory::QueryInterface",
-        )?;
-        patch_vtable_slot(
-            vtable,
-            FACTORY_CREATE_SWAP_CHAIN_INDEX,
-            create_swap_chain_hook as *const () as *mut c_void,
-            &CREATE_SWAP_CHAIN_ORIGINAL,
-            "IDXGIFactory::CreateSwapChain",
-        )?;
+unsafe fn patch_factory(factory: *mut c_void, entry_count: usize) -> Result<(), String> {
+    let mut hooks = vec![
+        VtableHook {
+            index: FACTORY_QUERY_INTERFACE_INDEX,
+            replacement: factory_query_interface_hook as *const () as *mut c_void,
+            name: "IDXGIFactory::QueryInterface",
+        },
+        VtableHook {
+            index: UNKNOWN_RELEASE_INDEX,
+            replacement: factory_release_hook as *const () as *mut c_void,
+            name: "IDXGIFactory::Release",
+        },
+        VtableHook {
+            index: FACTORY_CREATE_SWAP_CHAIN_INDEX,
+            replacement: create_swap_chain_hook as *const () as *mut c_void,
+            name: "IDXGIFactory::CreateSwapChain",
+        },
+    ];
+    if entry_count > FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX {
+        hooks.extend([
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX,
+                replacement: create_swap_chain_for_hwnd_hook as *const () as *mut c_void,
+                name: "IDXGIFactory2::CreateSwapChainForHwnd",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX,
+                replacement: create_swap_chain_for_core_window_hook as *const () as *mut c_void,
+                name: "IDXGIFactory2::CreateSwapChainForCoreWindow",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX,
+                replacement: create_swap_chain_for_composition_hook as *const () as *mut c_void,
+                name: "IDXGIFactory2::CreateSwapChainForComposition",
+            },
+        ]);
     }
+    unsafe { install_shadow_vtable(factory, ShadowKind::Factory, entry_count, &hooks) }
+}
 
-    if extended {
-        unsafe {
-            patch_vtable_slot(
-                vtable,
-                FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX,
-                create_swap_chain_for_hwnd_hook as *const () as *mut c_void,
-                &CREATE_SWAP_CHAIN_FOR_HWND_ORIGINAL,
-                "IDXGIFactory2::CreateSwapChainForHwnd",
-            )?;
-            patch_vtable_slot(
-                vtable,
-                FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX,
-                create_swap_chain_for_core_window_hook as *const () as *mut c_void,
-                &CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_ORIGINAL,
-                "IDXGIFactory2::CreateSwapChainForCoreWindow",
-            )?;
-            patch_vtable_slot(
-                vtable,
-                FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX,
-                create_swap_chain_for_composition_hook as *const () as *mut c_void,
-                &CREATE_SWAP_CHAIN_FOR_COMPOSITION_ORIGINAL,
-                "IDXGIFactory2::CreateSwapChainForComposition",
-            )?;
-        }
-    }
-
-    Ok(())
+unsafe extern "system" fn factory_release_hook(this: *mut c_void) -> u32 {
+    unsafe { release_shadow_object(this, ShadowKind::Factory) }
 }
 
 unsafe extern "system" fn create_swap_chain_hook(
@@ -347,12 +434,17 @@ unsafe extern "system" fn create_swap_chain_hook(
     description: *const c_void,
     swap_chain: *mut *mut c_void,
 ) -> HResult {
-    let Some(function) = (unsafe { load_function::<CreateSwapChain>(&CREATE_SWAP_CHAIN_ORIGINAL) })
-    else {
+    let Some(function) = (unsafe {
+        load_object_function::<CreateSwapChain>(
+            this,
+            ShadowKind::Factory,
+            FACTORY_CREATE_SWAP_CHAIN_INDEX,
+        )
+    }) else {
         return -1;
     };
     let result = unsafe { function(this, device, description, swap_chain) };
-    unsafe { capture_swap_chain(result, swap_chain) };
+    unsafe { capture_swap_chain(result, swap_chain, SWAP_CHAIN_VTABLE_LEN) };
     result
 }
 
@@ -365,9 +457,13 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
     restrict_to_output: *mut c_void,
     swap_chain: *mut *mut c_void,
 ) -> HResult {
-    let Some(function) =
-        (unsafe { load_function::<CreateSwapChainForHwnd>(&CREATE_SWAP_CHAIN_FOR_HWND_ORIGINAL) })
-    else {
+    let Some(function) = (unsafe {
+        load_object_function::<CreateSwapChainForHwnd>(
+            this,
+            ShadowKind::Factory,
+            FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX,
+        )
+    }) else {
         return -1;
     };
     let result = unsafe {
@@ -381,7 +477,7 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_hook(
             swap_chain,
         )
     };
-    unsafe { capture_swap_chain(result, swap_chain) };
+    unsafe { capture_swap_chain(result, swap_chain, SWAP_CHAIN1_VTABLE_LEN) };
     result
 }
 
@@ -394,7 +490,11 @@ unsafe extern "system" fn create_swap_chain_for_core_window_hook(
     swap_chain: *mut *mut c_void,
 ) -> HResult {
     let Some(function) = (unsafe {
-        load_function::<CreateSwapChainForCoreWindow>(&CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_ORIGINAL)
+        load_object_function::<CreateSwapChainForCoreWindow>(
+            this,
+            ShadowKind::Factory,
+            FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX,
+        )
     }) else {
         return -1;
     };
@@ -408,7 +508,7 @@ unsafe extern "system" fn create_swap_chain_for_core_window_hook(
             swap_chain,
         )
     };
-    unsafe { capture_swap_chain(result, swap_chain) };
+    unsafe { capture_swap_chain(result, swap_chain, SWAP_CHAIN1_VTABLE_LEN) };
     result
 }
 
@@ -420,16 +520,20 @@ unsafe extern "system" fn create_swap_chain_for_composition_hook(
     swap_chain: *mut *mut c_void,
 ) -> HResult {
     let Some(function) = (unsafe {
-        load_function::<CreateSwapChainForComposition>(&CREATE_SWAP_CHAIN_FOR_COMPOSITION_ORIGINAL)
+        load_object_function::<CreateSwapChainForComposition>(
+            this,
+            ShadowKind::Factory,
+            FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX,
+        )
     }) else {
         return -1;
     };
     let result = unsafe { function(this, device, description, restrict_to_output, swap_chain) };
-    unsafe { capture_swap_chain(result, swap_chain) };
+    unsafe { capture_swap_chain(result, swap_chain, SWAP_CHAIN1_VTABLE_LEN) };
     result
 }
 
-unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void) {
+unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void, entry_count: usize) {
     if result < S_OK_MINIMUM || output.is_null() {
         return;
     }
@@ -437,41 +541,79 @@ unsafe fn capture_swap_chain(result: HResult, output: *mut *mut c_void) {
     if swap_chain.is_null() {
         return;
     }
-    match unsafe { patch_swap_chain(swap_chain) } {
+    match unsafe { patch_swap_chain(swap_chain, entry_count) } {
         Ok(()) => log_once(
             &SWAP_CHAIN_SEEN,
-            "captured the game swap chain; fullscreen refresh-rate and VSync hooks are active",
+            "captured the game swap chain with an object-local shadow vtable; fullscreen refresh-rate and VSync hooks are active",
         ),
         Err(error) => log(format!("cannot patch the game swap chain: {error}")),
     }
 }
 
-unsafe fn patch_swap_chain(swap_chain: *mut c_void) -> Result<(), String> {
-    let vtable = unsafe { object_vtable(swap_chain)? };
-    unsafe {
-        patch_vtable_slot(
-            vtable,
-            SWAP_CHAIN_PRESENT_INDEX,
-            present_hook as *const () as *mut c_void,
-            &PRESENT_ORIGINAL,
-            "IDXGISwapChain::Present",
-        )?;
-        patch_vtable_slot(
-            vtable,
-            SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX,
-            set_fullscreen_state_hook as *const () as *mut c_void,
-            &SET_FULLSCREEN_STATE_ORIGINAL,
-            "IDXGISwapChain::SetFullscreenState",
-        )?;
-        patch_vtable_slot(
-            vtable,
-            SWAP_CHAIN_RESIZE_TARGET_INDEX,
-            resize_target_hook as *const () as *mut c_void,
-            &RESIZE_TARGET_ORIGINAL,
-            "IDXGISwapChain::ResizeTarget",
-        )?;
+unsafe fn patch_swap_chain(swap_chain: *mut c_void, entry_count: usize) -> Result<(), String> {
+    let hooks = [
+        VtableHook {
+            index: SWAP_CHAIN_QUERY_INTERFACE_INDEX,
+            replacement: swap_chain_query_interface_hook as *const () as *mut c_void,
+            name: "IDXGISwapChain::QueryInterface",
+        },
+        VtableHook {
+            index: UNKNOWN_RELEASE_INDEX,
+            replacement: swap_chain_release_hook as *const () as *mut c_void,
+            name: "IDXGISwapChain::Release",
+        },
+        VtableHook {
+            index: SWAP_CHAIN_PRESENT_INDEX,
+            replacement: present_hook as *const () as *mut c_void,
+            name: "IDXGISwapChain::Present",
+        },
+        VtableHook {
+            index: SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX,
+            replacement: set_fullscreen_state_hook as *const () as *mut c_void,
+            name: "IDXGISwapChain::SetFullscreenState",
+        },
+        VtableHook {
+            index: SWAP_CHAIN_RESIZE_TARGET_INDEX,
+            replacement: resize_target_hook as *const () as *mut c_void,
+            name: "IDXGISwapChain::ResizeTarget",
+        },
+    ];
+    unsafe { install_shadow_vtable(swap_chain, ShadowKind::SwapChain, entry_count, &hooks) }
+}
+
+unsafe extern "system" fn swap_chain_release_hook(this: *mut c_void) -> u32 {
+    unsafe { release_shadow_object(this, ShadowKind::SwapChain) }
+}
+
+unsafe extern "system" fn swap_chain_query_interface_hook(
+    this: *mut c_void,
+    riid: *const Guid,
+    object: *mut *mut c_void,
+) -> HResult {
+    let Some(function) = (unsafe {
+        load_object_function::<QueryInterface>(
+            this,
+            ShadowKind::SwapChain,
+            SWAP_CHAIN_QUERY_INTERFACE_INDEX,
+        )
+    }) else {
+        return -1;
+    };
+    let result = unsafe { function(this, riid, object) };
+    if result >= S_OK_MINIMUM && !riid.is_null() && !object.is_null() {
+        let queried = unsafe { *object };
+        if !queried.is_null() {
+            let interface = unsafe { &*riid };
+            if let Some(entry_count) = swap_chain_vtable_len(interface)
+                && let Err(error) = unsafe { patch_swap_chain(queried, entry_count) }
+            {
+                log(format!(
+                    "cannot hook the queried DXGI swap-chain interface: {error}"
+                ));
+            }
+        }
     }
-    Ok(())
+    result
 }
 
 unsafe extern "system" fn present_hook(
@@ -479,7 +621,9 @@ unsafe extern "system" fn present_hook(
     sync_interval: u32,
     flags: u32,
 ) -> HResult {
-    let Some(function) = (unsafe { load_function::<Present>(&PRESENT_ORIGINAL) }) else {
+    let Some(function) = (unsafe {
+        load_object_function::<Present>(this, ShadowKind::SwapChain, SWAP_CHAIN_PRESENT_INDEX)
+    }) else {
         return -1;
     };
     let fullscreen = unsafe { is_fullscreen(this) };
@@ -497,9 +641,13 @@ unsafe extern "system" fn set_fullscreen_state_hook(
     fullscreen: i32,
     target: *mut c_void,
 ) -> HResult {
-    let Some(function) =
-        (unsafe { load_function::<SetFullscreenState>(&SET_FULLSCREEN_STATE_ORIGINAL) })
-    else {
+    let Some(function) = (unsafe {
+        load_object_function::<SetFullscreenState>(
+            this,
+            ShadowKind::SwapChain,
+            SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX,
+        )
+    }) else {
         return -1;
     };
     let result = unsafe { function(this, fullscreen, target) };
@@ -518,7 +666,13 @@ unsafe extern "system" fn resize_target_hook(
     this: *mut c_void,
     requested: *const ModeDesc,
 ) -> HResult {
-    let Some(function) = (unsafe { load_function::<ResizeTarget>(&RESIZE_TARGET_ORIGINAL) }) else {
+    let Some(function) = (unsafe {
+        load_object_function::<ResizeTarget>(
+            this,
+            ShadowKind::SwapChain,
+            SWAP_CHAIN_RESIZE_TARGET_INDEX,
+        )
+    }) else {
         return -1;
     };
     if requested.is_null() {
@@ -562,8 +716,14 @@ unsafe fn apply_preferred_display_mode(swap_chain: *mut c_void) -> Result<(), St
         return Ok(());
     }
 
-    let function = unsafe { load_function::<ResizeTarget>(&RESIZE_TARGET_ORIGINAL) }
-        .ok_or_else(|| "ResizeTarget original function is unavailable".to_owned())?;
+    let function = unsafe {
+        load_object_function::<ResizeTarget>(
+            swap_chain,
+            ShadowKind::SwapChain,
+            SWAP_CHAIN_RESIZE_TARGET_INDEX,
+        )
+    }
+    .ok_or_else(|| "ResizeTarget original function is unavailable".to_owned())?;
     let result = unsafe { function(swap_chain, &mode) };
     if result < S_OK_MINIMUM {
         return Err(format!(
@@ -695,7 +855,7 @@ fn select_closest_mode(
 }
 
 unsafe fn release_com_object(object: *mut c_void) {
-    if let Ok(function) = unsafe { vtable_function::<Release>(object, OUTPUT_RELEASE_INDEX) } {
+    if let Ok(function) = unsafe { vtable_function::<Release>(object, UNKNOWN_RELEASE_INDEX) } {
         let _ = unsafe { function(object) };
     }
 }
@@ -773,31 +933,323 @@ fn log_first_present(original: u32, effective: u32, fullscreen: bool) {
     }
 }
 
-unsafe fn patch_vtable_slot(
-    vtable: *mut *mut c_void,
-    index: usize,
-    replacement: *mut c_void,
-    original: &AtomicPtr<c_void>,
-    name: &str,
-) -> Result<(), String> {
-    let slot = unsafe { vtable.add(index) };
-    let current = unsafe { *slot };
-    if current == replacement {
-        return Ok(());
+unsafe fn release_shadow_object(object: *mut c_void, kind: ShadowKind) -> u32 {
+    let Some(record) = (unsafe { find_shadow_record(object, kind) }) else {
+        return 0;
+    };
+    let Some(function) =
+        (unsafe { load_record_function::<Release>(record, UNKNOWN_RELEASE_INDEX) })
+    else {
+        return 0;
+    };
+
+    let remaining = unsafe { function(object) };
+    if remaining == 0 {
+        unsafe { &*record }.active.store(false, Ordering::Release);
     }
-    if current.is_null() {
-        return Err(format!("{name} vtable entry is null"));
+    remaining
+}
+
+unsafe fn install_shadow_vtable(
+    object: *mut c_void,
+    kind: ShadowKind,
+    entry_count: usize,
+    hooks: &[VtableHook],
+) -> Result<(), String> {
+    let lock = SHADOW_INSTALL_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock
+        .lock()
+        .map_err(|_| "shadow-vtable installation lock is poisoned".to_owned())?;
+    let current_vtable = unsafe { object_vtable(object)? };
+    let existing = unsafe { find_shadow_record(object, kind) };
+    let publishing_new_record = existing.is_none();
+
+    let (root_vtable, known_entry_count, old_originals, current_owned_count) = if let Some(record) =
+        existing
+    {
+        let record = unsafe { &*record };
+        let generation = unsafe { find_shadow_generation(record, current_vtable) };
+        let owned_count = generation.map(|generation| generation.entry_count);
+        if owned_count.is_some_and(|count| count >= entry_count) {
+            return Ok(());
+        }
+        if owned_count.is_none() && current_vtable as usize != record.root_original_vtable {
+            log(format!(
+                "{kind:?} object now uses a foreign vtable; leaving the outer hook chain in control"
+            ));
+            return Ok(());
+        }
+        (
+            record.root_original_vtable as *mut *mut c_void,
+            record.entry_count.load(Ordering::Acquire),
+            record
+                .originals
+                .load(Ordering::Acquire)
+                .cast::<*mut c_void>(),
+            owned_count,
+        )
+    } else {
+        (current_vtable, 0, ptr::null_mut(), None)
+    };
+
+    if root_vtable.is_null() || entry_count == 0 {
+        return Err(format!("{kind:?} has no usable original vtable"));
+    }
+    for hook in hooks {
+        if hook.index >= entry_count {
+            return Err(format!(
+                "{} index {} is outside the {entry_count}-entry {kind:?} vtable",
+                hook.name, hook.index
+            ));
+        }
     }
 
-    let saved = original.load(Ordering::Acquire);
-    if saved.is_null() {
-        original.store(current, Ordering::Release);
-    } else if saved != current {
+    let root_entries = unsafe { std::slice::from_raw_parts(root_vtable, entry_count) };
+    let (originals, originals_entry_count) = if !old_originals.is_null()
+        && known_entry_count >= entry_count
+    {
+        (old_originals.cast::<c_void>(), known_entry_count)
+    } else {
+        let mut original_entries = root_entries.to_vec();
+        if !old_originals.is_null() {
+            let preserved = unsafe { std::slice::from_raw_parts(old_originals, known_entry_count) };
+            original_entries[..known_entry_count].copy_from_slice(preserved);
+        }
+        (
+            Box::leak(original_entries.into_boxed_slice())
+                .as_mut_ptr()
+                .cast::<c_void>(),
+            entry_count,
+        )
+    };
+    let original_entries = unsafe {
+        std::slice::from_raw_parts(originals.cast::<*mut c_void>(), originals_entry_count)
+    };
+    for hook in hooks {
+        if original_entries[hook.index].is_null() {
+            return Err(format!("{} original vtable entry is null", hook.name));
+        }
+        if original_entries[hook.index] == hook.replacement {
+            return Err(format!(
+                "{} original vtable entry already points at our replacement",
+                hook.name
+            ));
+        }
+    }
+
+    let mut shadow_entries = if let Some(current_owned_count) = current_owned_count {
+        let mut entries = root_entries.to_vec();
+        let owned_count = current_owned_count.min(entry_count);
+        let current_entries = unsafe { std::slice::from_raw_parts(current_vtable, owned_count) };
+        entries[..owned_count].copy_from_slice(current_entries);
+        entries
+    } else {
+        root_entries.to_vec()
+    };
+    for hook in hooks {
+        let wrapped_in_place = current_owned_count
+            .is_some_and(|current_owned_count| hook.index < current_owned_count)
+            && shadow_entries[hook.index] != hook.replacement;
+        if wrapped_in_place {
+            log(format!(
+                "{} is wrapped in place by another module; preserving that outer hook during shadow-vtable expansion",
+                hook.name
+            ));
+        } else {
+            shadow_entries[hook.index] = hook.replacement;
+        }
+    }
+
+    let shadow = Box::leak(shadow_entries.into_boxed_slice()).as_mut_ptr();
+
+    let record = if let Some(record) = existing {
+        record
+    } else {
+        let record = Box::into_raw(Box::new(ShadowRecord {
+            object: object as usize,
+            kind,
+            active: AtomicBool::new(true),
+            entry_count: AtomicUsize::new(originals_entry_count),
+            root_original_vtable: root_vtable as usize,
+            live_root_slots: AtomicBool::new(unsafe {
+                windows::address_is_in_module(root_vtable.cast(), "dxgi.dll")
+            }),
+            originals: AtomicPtr::new(originals),
+            generations: AtomicPtr::new(ptr::null_mut()),
+            next: ptr::null_mut(),
+        }));
+        unsafe { publish_shadow_record(record) };
+        record
+    };
+
+    let record_ref = unsafe { &*record };
+    record_ref.originals.store(originals, Ordering::Release);
+    record_ref
+        .entry_count
+        .store(originals_entry_count, Ordering::Release);
+
+    let installed = match unsafe {
+        windows::compare_exchange_pointer(
+            object.cast::<*mut c_void>(),
+            current_vtable.cast(),
+            shadow.cast(),
+        )
+    } {
+        Ok(installed) => installed,
+        Err(error) => {
+            if publishing_new_record {
+                record_ref.active.store(false, Ordering::Release);
+            }
+            return Err(error);
+        }
+    };
+    if !installed {
+        if publishing_new_record {
+            record_ref.active.store(false, Ordering::Release);
+        }
         return Err(format!(
-            "{name} uses an unexpected second implementation; refusing an unsafe hook"
+            "{kind:?} object vtable changed while installing its shadow; leaving the winner in control"
         ));
     }
-    unsafe { windows::write_pointer(slot, replacement) }
+
+    unsafe { publish_shadow_generation(record_ref, shadow, entry_count) };
+    Ok(())
+}
+
+unsafe fn publish_shadow_record(record: *mut ShadowRecord) {
+    loop {
+        let head = SHADOW_RECORDS.load(Ordering::Acquire);
+        unsafe { (*record).next = head };
+        if SHADOW_RECORDS
+            .compare_exchange_weak(head, record, Ordering::Release, Ordering::Acquire)
+            .is_ok()
+        {
+            break;
+        }
+    }
+}
+
+unsafe fn publish_shadow_generation(
+    record: &ShadowRecord,
+    vtable: *mut *mut c_void,
+    entry_count: usize,
+) {
+    let head = record.generations.load(Ordering::Acquire);
+    let generation = Box::into_raw(Box::new(ShadowGeneration {
+        vtable: vtable as usize,
+        entry_count,
+        next: head,
+    }));
+    record.generations.store(generation, Ordering::Release);
+}
+
+unsafe fn find_shadow_record(object: *mut c_void, kind: ShadowKind) -> Option<*mut ShadowRecord> {
+    let mut current = SHADOW_RECORDS.load(Ordering::Acquire);
+    while !current.is_null() {
+        let record = unsafe { &*current };
+        if record.object == object as usize
+            && record.kind == kind
+            && record.active.load(Ordering::Acquire)
+        {
+            return Some(current);
+        }
+        current = record.next;
+    }
+    None
+}
+
+unsafe fn find_shadow_generation(
+    record: &ShadowRecord,
+    vtable: *mut *mut c_void,
+) -> Option<&ShadowGeneration> {
+    let mut current = record.generations.load(Ordering::Acquire);
+    while !current.is_null() {
+        let generation = unsafe { &*current };
+        if generation.vtable == vtable as usize {
+            return Some(generation);
+        }
+        current = generation.next;
+    }
+    None
+}
+
+fn shadow_replacement(kind: ShadowKind, index: usize) -> Option<*mut c_void> {
+    match (kind, index) {
+        (ShadowKind::Factory, FACTORY_QUERY_INTERFACE_INDEX) => {
+            Some(factory_query_interface_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::Factory, UNKNOWN_RELEASE_INDEX) => {
+            Some(factory_release_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::Factory, FACTORY_CREATE_SWAP_CHAIN_INDEX) => {
+            Some(create_swap_chain_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::Factory, FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX) => {
+            Some(create_swap_chain_for_hwnd_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::Factory, FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX) => {
+            Some(create_swap_chain_for_core_window_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::Factory, FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX) => {
+            Some(create_swap_chain_for_composition_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::SwapChain, SWAP_CHAIN_QUERY_INTERFACE_INDEX) => {
+            Some(swap_chain_query_interface_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::SwapChain, UNKNOWN_RELEASE_INDEX) => {
+            Some(swap_chain_release_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::SwapChain, SWAP_CHAIN_PRESENT_INDEX) => {
+            Some(present_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::SwapChain, SWAP_CHAIN_SET_FULLSCREEN_STATE_INDEX) => {
+            Some(set_fullscreen_state_hook as *const () as *mut c_void)
+        }
+        (ShadowKind::SwapChain, SWAP_CHAIN_RESIZE_TARGET_INDEX) => {
+            Some(resize_target_hook as *const () as *mut c_void)
+        }
+        _ => None,
+    }
+}
+
+unsafe fn load_record_function<T: Copy>(record: *mut ShadowRecord, index: usize) -> Option<T> {
+    let record = unsafe { &*record };
+    if index >= record.entry_count.load(Ordering::Acquire) {
+        return None;
+    }
+    let originals = record
+        .originals
+        .load(Ordering::Acquire)
+        .cast::<*mut c_void>();
+    if originals.is_null() {
+        return None;
+    }
+
+    let saved = unsafe { *originals.add(index) };
+    let pointer = if record.live_root_slots.load(Ordering::Acquire) {
+        let root = record.root_original_vtable as *mut *mut c_void;
+        // A vtable-patching overlay such as GG may update the shared DXGI table
+        // after this object's shadow was installed. Follow that live external
+        // chain, while refusing to call back into our own replacement.
+        let current_root = unsafe { ptr::read_volatile(root.add(index)) };
+        if !current_root.is_null() && shadow_replacement(record.kind, index) != Some(current_root) {
+            current_root
+        } else {
+            saved
+        }
+    } else {
+        saved
+    };
+    (!pointer.is_null()).then(|| unsafe { mem::transmute_copy::<*mut c_void, T>(&pointer) })
+}
+
+unsafe fn load_object_function<T: Copy>(
+    object: *mut c_void,
+    kind: ShadowKind,
+    index: usize,
+) -> Option<T> {
+    let record = unsafe { find_shadow_record(object, kind)? };
+    unsafe { load_record_function(record, index) }
 }
 
 unsafe fn object_vtable(object: *mut c_void) -> Result<*mut *mut c_void, String> {
@@ -821,16 +1273,29 @@ unsafe fn load_function<T: Copy>(slot: &AtomicPtr<c_void>) -> Option<T> {
     }
 }
 
-fn is_extended_factory(riid: &Guid) -> bool {
-    [
-        IID_IDXGI_FACTORY2,
-        IID_IDXGI_FACTORY3,
-        IID_IDXGI_FACTORY4,
-        IID_IDXGI_FACTORY5,
-        IID_IDXGI_FACTORY6,
-        IID_IDXGI_FACTORY7,
-    ]
-    .contains(riid)
+fn factory_vtable_len(riid: &Guid) -> Option<usize> {
+    match *riid {
+        IID_IDXGI_FACTORY => Some(FACTORY_VTABLE_LEN),
+        IID_IDXGI_FACTORY1 => Some(FACTORY1_VTABLE_LEN),
+        IID_IDXGI_FACTORY2 => Some(FACTORY2_VTABLE_LEN),
+        IID_IDXGI_FACTORY3 => Some(FACTORY3_VTABLE_LEN),
+        IID_IDXGI_FACTORY4 => Some(FACTORY4_VTABLE_LEN),
+        IID_IDXGI_FACTORY5 => Some(FACTORY5_VTABLE_LEN),
+        IID_IDXGI_FACTORY6 => Some(FACTORY6_VTABLE_LEN),
+        IID_IDXGI_FACTORY7 => Some(FACTORY7_VTABLE_LEN),
+        _ => None,
+    }
+}
+
+fn swap_chain_vtable_len(riid: &Guid) -> Option<usize> {
+    match *riid {
+        IID_IDXGI_SWAP_CHAIN => Some(SWAP_CHAIN_VTABLE_LEN),
+        IID_IDXGI_SWAP_CHAIN1 => Some(SWAP_CHAIN1_VTABLE_LEN),
+        IID_IDXGI_SWAP_CHAIN2 => Some(SWAP_CHAIN2_VTABLE_LEN),
+        IID_IDXGI_SWAP_CHAIN3 => Some(SWAP_CHAIN3_VTABLE_LEN),
+        IID_IDXGI_SWAP_CHAIN4 => Some(SWAP_CHAIN4_VTABLE_LEN),
+        _ => None,
+    }
 }
 
 fn log_once(flag: &AtomicBool, message: &str) {
@@ -995,6 +1460,15 @@ unsafe fn read_u32(base: *mut u8, offset: usize) -> u32 {
 mod tests {
     use super::*;
 
+    static TEST_CHAIN_LOCK: Mutex<()> = Mutex::new(());
+    static TEST_UNLOCK_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_EXTERNAL_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_BASE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_BASE_A_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_BASE_B_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_RELEASE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static TEST_EXTERNAL_NEXT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
     fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -1017,15 +1491,113 @@ mod tests {
         }
     }
 
-    #[test]
-    fn identifies_extended_factory_interfaces() {
-        assert!(is_extended_factory(&IID_IDXGI_FACTORY4));
-        assert!(!is_extended_factory(&Guid {
-            data1: 0,
-            data2: 0,
-            data3: 0,
-            data4: [0; 8],
-        }));
+    fn fake_pointer(tag: usize) -> *mut c_void {
+        (0x10_000usize + tag * 0x10) as *mut c_void
+    }
+
+    fn leak_vtable(entry_count: usize) -> *mut *mut c_void {
+        let entries = (0..entry_count)
+            .map(|index| fake_pointer(index + 1))
+            .collect::<Vec<_>>();
+        Box::leak(entries.into_boxed_slice()).as_mut_ptr()
+    }
+
+    fn leak_object(vtable: *mut *mut c_void) -> *mut c_void {
+        Box::into_raw(Box::new(vtable)).cast()
+    }
+
+    fn present_pointer(function: Present) -> *mut c_void {
+        function as *const () as *mut c_void
+    }
+
+    fn present_hook() -> [VtableHook; 1] {
+        [VtableHook {
+            index: SWAP_CHAIN_PRESENT_INDEX,
+            replacement: present_pointer(test_unlock_present),
+            name: "test Present",
+        }]
+    }
+
+    fn reset_test_call_counts() {
+        TEST_UNLOCK_CALLS.store(0, Ordering::Release);
+        TEST_EXTERNAL_CALLS.store(0, Ordering::Release);
+        TEST_BASE_CALLS.store(0, Ordering::Release);
+        TEST_BASE_A_CALLS.store(0, Ordering::Release);
+        TEST_BASE_B_CALLS.store(0, Ordering::Release);
+        TEST_RELEASE_CALLS.store(0, Ordering::Release);
+        TEST_EXTERNAL_NEXT.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    unsafe fn call_present(object: *mut c_void) -> HResult {
+        let vtable = unsafe { object_vtable(object) }.unwrap();
+        let function: Present = unsafe { mem::transmute(*vtable.add(SWAP_CHAIN_PRESENT_INDEX)) };
+        unsafe { function(object, 0, 0) }
+    }
+
+    unsafe extern "system" fn test_unlock_present(
+        this: *mut c_void,
+        sync_interval: u32,
+        flags: u32,
+    ) -> HResult {
+        TEST_UNLOCK_CALLS.fetch_add(1, Ordering::AcqRel);
+        let next = unsafe {
+            load_object_function::<Present>(this, ShadowKind::SwapChain, SWAP_CHAIN_PRESENT_INDEX)
+        }
+        .expect("test shadow must retain its original Present");
+        unsafe { next(this, sync_interval, flags) }
+    }
+
+    unsafe extern "system" fn test_base_present(
+        _this: *mut c_void,
+        _sync_interval: u32,
+        _flags: u32,
+    ) -> HResult {
+        TEST_BASE_CALLS.fetch_add(1, Ordering::AcqRel);
+        S_OK_MINIMUM
+    }
+
+    unsafe extern "system" fn test_base_a_present(
+        _this: *mut c_void,
+        _sync_interval: u32,
+        _flags: u32,
+    ) -> HResult {
+        TEST_BASE_A_CALLS.fetch_add(1, Ordering::AcqRel);
+        S_OK_MINIMUM
+    }
+
+    unsafe extern "system" fn test_base_b_present(
+        _this: *mut c_void,
+        _sync_interval: u32,
+        _flags: u32,
+    ) -> HResult {
+        TEST_BASE_B_CALLS.fetch_add(1, Ordering::AcqRel);
+        S_OK_MINIMUM
+    }
+
+    unsafe extern "system" fn test_external_before_present(
+        this: *mut c_void,
+        sync_interval: u32,
+        flags: u32,
+    ) -> HResult {
+        TEST_EXTERNAL_CALLS.fetch_add(1, Ordering::AcqRel);
+        unsafe { test_base_present(this, sync_interval, flags) }
+    }
+
+    unsafe extern "system" fn test_external_after_present(
+        this: *mut c_void,
+        sync_interval: u32,
+        flags: u32,
+    ) -> HResult {
+        TEST_EXTERNAL_CALLS.fetch_add(1, Ordering::AcqRel);
+        let next = TEST_EXTERNAL_NEXT.load(Ordering::Acquire);
+        assert!(!next.is_null());
+        let next: Present = unsafe { mem::transmute(next) };
+        unsafe { next(this, sync_interval, flags) }
+    }
+
+    unsafe extern "system" fn test_release_zero(_this: *mut c_void) -> u32 {
+        TEST_RELEASE_CALLS.fetch_add(1, Ordering::AcqRel);
+        0
     }
 
     #[test]
@@ -1084,5 +1656,483 @@ mod tests {
         assert_eq!(imports[0].name, "CreateDXGIFactory1");
         assert_eq!(imports[0].current as usize, 0x1234_5678);
         assert_eq!(imports[0].slot as usize, bytes.as_ptr() as usize + 0x400);
+    }
+
+    #[test]
+    fn maps_all_dxgi_iids_to_exact_vtable_lengths() {
+        let factory_interfaces = [
+            (&IID_IDXGI_FACTORY, FACTORY_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY1, FACTORY1_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY2, FACTORY2_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY3, FACTORY3_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY4, FACTORY4_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY5, FACTORY5_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY6, FACTORY6_VTABLE_LEN),
+            (&IID_IDXGI_FACTORY7, FACTORY7_VTABLE_LEN),
+        ];
+        for (iid, expected) in factory_interfaces {
+            assert_eq!(factory_vtable_len(iid), Some(expected));
+        }
+
+        let swap_chain_interfaces = [
+            (&IID_IDXGI_SWAP_CHAIN, SWAP_CHAIN_VTABLE_LEN),
+            (&IID_IDXGI_SWAP_CHAIN1, SWAP_CHAIN1_VTABLE_LEN),
+            (&IID_IDXGI_SWAP_CHAIN2, SWAP_CHAIN2_VTABLE_LEN),
+            (&IID_IDXGI_SWAP_CHAIN3, SWAP_CHAIN3_VTABLE_LEN),
+            (&IID_IDXGI_SWAP_CHAIN4, SWAP_CHAIN4_VTABLE_LEN),
+        ];
+        for (iid, expected) in swap_chain_interfaces {
+            assert_eq!(swap_chain_vtable_len(iid), Some(expected));
+        }
+
+        let unknown = Guid {
+            data1: 0,
+            data2: 0,
+            data3: 0,
+            data4: [0; 8],
+        };
+        assert_eq!(factory_vtable_len(&unknown), None);
+        assert_eq!(swap_chain_vtable_len(&unknown), None);
+    }
+
+    #[test]
+    fn shadows_only_the_target_object() {
+        let root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        let original_present = unsafe { *root.add(SWAP_CHAIN_PRESENT_INDEX) };
+        let first = leak_object(root);
+        let second = leak_object(root);
+
+        unsafe {
+            install_shadow_vtable(
+                first,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+
+        let first_vtable = unsafe { object_vtable(first) }.unwrap();
+        let second_vtable = unsafe { object_vtable(second) }.unwrap();
+        assert_ne!(first_vtable, root);
+        assert_eq!(second_vtable, root);
+        assert_eq!(
+            unsafe { *root.add(SWAP_CHAIN_PRESENT_INDEX) },
+            original_present
+        );
+        assert_eq!(
+            unsafe { *first_vtable.add(SWAP_CHAIN_PRESENT_INDEX) },
+            present_pointer(test_unlock_present)
+        );
+    }
+
+    #[test]
+    fn chains_external_hook_installed_before_shadow() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
+        let root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_external_before_present);
+        }
+        let object = leak_object(root);
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_BASE_CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn chains_external_hook_installed_after_shadow() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
+        let root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_present);
+        }
+        let object = leak_object(root);
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let shadow = unsafe { object_vtable(object) }.unwrap();
+        let unlock = unsafe { *shadow.add(SWAP_CHAIN_PRESENT_INDEX) };
+        TEST_EXTERNAL_NEXT.store(unlock, Ordering::Release);
+        unsafe {
+            *shadow.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_external_after_present);
+        }
+
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+        assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_BASE_CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn follows_late_root_hooks_only_for_a_known_persistent_root() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
+        let root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_present);
+        }
+        let object = leak_object(root);
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let shadow = unsafe { object_vtable(object) }.unwrap();
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_external_before_present);
+        }
+
+        let record = unsafe { find_shadow_record(object, ShadowKind::SwapChain) }.unwrap();
+        assert!(!unsafe { &*record }.live_root_slots.load(Ordering::Acquire));
+        assert_eq!(
+            unsafe { *shadow.add(SWAP_CHAIN_PRESENT_INDEX) },
+            present_pointer(test_unlock_present)
+        );
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 0);
+        assert_eq!(TEST_BASE_CALLS.load(Ordering::Acquire), 1);
+
+        reset_test_call_counts();
+        unsafe { &*record }
+            .live_root_slots
+            .store(true, Ordering::Release);
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_BASE_CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn expansion_preserves_an_outer_in_place_hook() {
+        let root = leak_vtable(SWAP_CHAIN4_VTABLE_LEN);
+        let root_present = unsafe { *root.add(SWAP_CHAIN_PRESENT_INDEX) };
+        let root_last_swap_chain3 = unsafe { *root.add(SWAP_CHAIN3_VTABLE_LEN - 1) };
+        let object = leak_object(root);
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let short_shadow = unsafe { object_vtable(object) }.unwrap();
+        let outer = present_pointer(test_external_after_present);
+        unsafe {
+            *short_shadow.add(SWAP_CHAIN_PRESENT_INDEX) = outer;
+        }
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN3_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let expanded = unsafe { object_vtable(object) }.unwrap();
+        assert_ne!(expanded, short_shadow);
+        assert_eq!(unsafe { *expanded.add(SWAP_CHAIN_PRESENT_INDEX) }, outer);
+        assert_eq!(
+            unsafe { *expanded.add(SWAP_CHAIN3_VTABLE_LEN - 1) },
+            root_last_swap_chain3
+        );
+        assert_eq!(
+            unsafe {
+                load_object_function::<*mut c_void>(
+                    object,
+                    ShadowKind::SwapChain,
+                    SWAP_CHAIN_PRESENT_INDEX,
+                )
+            },
+            Some(root_present)
+        );
+
+        unsafe {
+            *object.cast::<*mut *mut c_void>() = short_shadow;
+        }
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN4_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let expanded_from_restored_short = unsafe { object_vtable(object) }.unwrap();
+        assert_eq!(
+            unsafe { *expanded_from_restored_short.add(SWAP_CHAIN_PRESENT_INDEX) },
+            outer
+        );
+        assert_eq!(
+            unsafe { *expanded_from_restored_short.add(SWAP_CHAIN4_VTABLE_LEN - 1) },
+            unsafe { *root.add(SWAP_CHAIN4_VTABLE_LEN - 1) }
+        );
+    }
+
+    #[test]
+    fn factory_expansion_installs_hooks_beyond_the_short_interface() {
+        let root = leak_vtable(FACTORY4_VTABLE_LEN);
+        let root_entries =
+            unsafe { std::slice::from_raw_parts(root, FACTORY4_VTABLE_LEN) }.to_vec();
+        let object = leak_object(root);
+        let query_interface = fake_pointer(101);
+        let create_swap_chain = fake_pointer(102);
+        let create_for_hwnd = fake_pointer(103);
+        let create_for_core_window = fake_pointer(104);
+        let create_for_composition = fake_pointer(105);
+        let factory1_hooks = [
+            VtableHook {
+                index: FACTORY_QUERY_INTERFACE_INDEX,
+                replacement: query_interface,
+                name: "test factory QueryInterface",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_INDEX,
+                replacement: create_swap_chain,
+                name: "test factory CreateSwapChain",
+            },
+        ];
+        let factory4_hooks = [
+            VtableHook {
+                index: FACTORY_QUERY_INTERFACE_INDEX,
+                replacement: query_interface,
+                name: "test factory QueryInterface",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_INDEX,
+                replacement: create_swap_chain,
+                name: "test factory CreateSwapChain",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX,
+                replacement: create_for_hwnd,
+                name: "test factory CreateSwapChainForHwnd",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX,
+                replacement: create_for_core_window,
+                name: "test factory CreateSwapChainForCoreWindow",
+            },
+            VtableHook {
+                index: FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX,
+                replacement: create_for_composition,
+                name: "test factory CreateSwapChainForComposition",
+            },
+        ];
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::Factory,
+                FACTORY1_VTABLE_LEN,
+                &factory1_hooks,
+            )
+        }
+        .unwrap();
+        let short_shadow = unsafe { object_vtable(object) }.unwrap();
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::Factory,
+                FACTORY4_VTABLE_LEN,
+                &factory4_hooks,
+            )
+        }
+        .unwrap();
+        let expanded = unsafe { object_vtable(object) }.unwrap();
+
+        assert_ne!(expanded, short_shadow);
+        for (index, expected) in [
+            (FACTORY_QUERY_INTERFACE_INDEX, query_interface),
+            (FACTORY_CREATE_SWAP_CHAIN_INDEX, create_swap_chain),
+            (FACTORY_CREATE_SWAP_CHAIN_FOR_HWND_INDEX, create_for_hwnd),
+            (
+                FACTORY_CREATE_SWAP_CHAIN_FOR_CORE_WINDOW_INDEX,
+                create_for_core_window,
+            ),
+            (
+                FACTORY_CREATE_SWAP_CHAIN_FOR_COMPOSITION_INDEX,
+                create_for_composition,
+            ),
+        ] {
+            assert_eq!(unsafe { *expanded.add(index) }, expected);
+        }
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(root, FACTORY4_VTABLE_LEN) },
+            root_entries
+        );
+    }
+
+    #[test]
+    fn dispatches_the_original_function_per_object() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
+        let first_root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        let second_root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *first_root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_a_present);
+            *second_root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_b_present);
+        }
+        let first = leak_object(first_root);
+        let second = leak_object(second_root);
+
+        unsafe {
+            install_shadow_vtable(
+                first,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        unsafe {
+            install_shadow_vtable(
+                second,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+
+        assert_eq!(unsafe { call_present(first) }, S_OK_MINIMUM);
+        assert_eq!(unsafe { call_present(second) }, S_OK_MINIMUM);
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 2);
+        assert_eq!(TEST_BASE_A_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_BASE_B_CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn retires_a_record_before_the_same_object_address_is_reused() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
+        let first_root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *first_root.add(UNKNOWN_RELEASE_INDEX) = test_release_zero as *const () as *mut c_void;
+            *first_root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_a_present);
+        }
+        let object = leak_object(first_root);
+        let hooks = [
+            VtableHook {
+                index: UNKNOWN_RELEASE_INDEX,
+                replacement: swap_chain_release_hook as *const () as *mut c_void,
+                name: "test swap-chain Release",
+            },
+            VtableHook {
+                index: SWAP_CHAIN_PRESENT_INDEX,
+                replacement: present_pointer(test_unlock_present),
+                name: "test Present",
+            },
+        ];
+
+        unsafe {
+            install_shadow_vtable(object, ShadowKind::SwapChain, SWAP_CHAIN_VTABLE_LEN, &hooks)
+        }
+        .unwrap();
+        let first_shadow = unsafe { object_vtable(object) }.unwrap();
+        let release: Release = unsafe { mem::transmute(*first_shadow.add(UNKNOWN_RELEASE_INDEX)) };
+        assert_eq!(unsafe { release(object) }, 0);
+        assert_eq!(TEST_RELEASE_CALLS.load(Ordering::Acquire), 1);
+
+        let second_root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *second_root.add(UNKNOWN_RELEASE_INDEX) = test_release_zero as *const () as *mut c_void;
+            *second_root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_b_present);
+            *object.cast::<*mut *mut c_void>() = second_root;
+        }
+        unsafe {
+            install_shadow_vtable(object, ShadowKind::SwapChain, SWAP_CHAIN_VTABLE_LEN, &hooks)
+        }
+        .unwrap();
+
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+        assert_eq!(TEST_BASE_A_CALLS.load(Ordering::Acquire), 0);
+        assert_eq!(TEST_BASE_B_CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn does_not_overwrite_a_foreign_object_vtable() {
+        let root = leak_vtable(SWAP_CHAIN4_VTABLE_LEN);
+        let object = leak_object(root);
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+
+        let foreign = leak_vtable(SWAP_CHAIN4_VTABLE_LEN);
+        unsafe {
+            *object.cast::<*mut *mut c_void>() = foreign;
+        }
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN4_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+
+        assert_eq!(unsafe { object_vtable(object) }.unwrap(), foreign);
+    }
+
+    #[test]
+    fn rejects_an_original_entry_that_is_already_our_hook() {
+        let root = leak_vtable(SWAP_CHAIN_VTABLE_LEN);
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_unlock_present);
+        }
+        let object = leak_object(root);
+
+        let error = unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap_err();
+
+        assert!(error.contains("already points at our replacement"));
+        assert_eq!(unsafe { object_vtable(object) }.unwrap(), root);
     }
 }
