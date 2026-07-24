@@ -11,8 +11,26 @@ pub type Handle = *mut c_void;
 pub type ThreadStart = unsafe extern "system" fn(*mut c_void) -> u32;
 
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const PAGE_READONLY: u32 = 0x02;
+const PAGE_READWRITE: u32 = 0x04;
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
+const MEM_COMMIT: u32 = 0x1000;
+const MEM_RESERVE: u32 = 0x2000;
 const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
 const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x0000_0004;
+
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    partition_id: u16,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    kind: u32,
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -36,12 +54,23 @@ unsafe extern "system" {
     ) -> i32;
     fn GetModuleHandleW(module_name: *const u16) -> Module;
     fn Sleep(milliseconds: u32);
+    fn VirtualAlloc(
+        address: *mut c_void,
+        size: usize,
+        allocation_type: u32,
+        protect: u32,
+    ) -> *mut c_void;
     fn VirtualProtect(
         address: *mut c_void,
         size: usize,
         new_protect: u32,
         old_protect: *mut u32,
     ) -> i32;
+    fn VirtualQuery(
+        address: *const c_void,
+        information: *mut MemoryBasicInformation,
+        length: usize,
+    ) -> usize;
 }
 
 pub unsafe fn disable_thread_notifications(module: Module) {
@@ -161,6 +190,120 @@ pub unsafe fn write_memory(address: *mut u8, bytes: &[u8]) -> Result<(), String>
 
 pub unsafe fn write_pointer(address: *mut *mut c_void, value: *mut c_void) -> Result<(), String> {
     unsafe { write_memory(address.cast(), &usize::to_ne_bytes(value as usize)) }
+}
+
+pub unsafe fn clone_memory_region_containing(
+    address: *const c_void,
+    required_bytes_before_address: usize,
+    required_bytes_after_address: usize,
+    maximum_region_size: usize,
+) -> Result<(*mut u8, *mut c_void, usize), String> {
+    if address.is_null() {
+        return Err("cannot clone memory around a null address".to_owned());
+    }
+
+    let mut information = MemoryBasicInformation {
+        base_address: ptr::null_mut(),
+        allocation_base: ptr::null_mut(),
+        allocation_protect: 0,
+        partition_id: 0,
+        region_size: 0,
+        state: 0,
+        protect: 0,
+        kind: 0,
+    };
+    let queried = unsafe {
+        VirtualQuery(
+            address,
+            &mut information,
+            std::mem::size_of::<MemoryBasicInformation>(),
+        )
+    };
+    if queried != std::mem::size_of::<MemoryBasicInformation>() {
+        return Err("VirtualQuery failed for the COM vtable".to_owned());
+    }
+    if information.state != MEM_COMMIT
+        || information.protect & (PAGE_NOACCESS | PAGE_GUARD) != 0
+        || information.region_size == 0
+    {
+        return Err("COM vtable is not in a readable committed region".to_owned());
+    }
+    if information.region_size > maximum_region_size {
+        return Err(format!(
+            "COM vtable memory region is unexpectedly large ({} bytes)",
+            information.region_size
+        ));
+    }
+
+    let base = information.base_address as usize;
+    let source = address as usize;
+    let offset = source
+        .checked_sub(base)
+        .ok_or_else(|| "COM vtable is outside its queried memory region".to_owned())?;
+    if offset < required_bytes_before_address {
+        return Err("COM vtable memory region does not contain its required prefix".to_owned());
+    }
+    let required_end = offset
+        .checked_add(required_bytes_after_address)
+        .ok_or_else(|| "COM vtable clone size overflow".to_owned())?;
+    if required_end > information.region_size {
+        return Err("COM vtable extends beyond its readable memory region".to_owned());
+    }
+
+    let clone = unsafe { allocate_read_write(information.region_size) }?;
+    unsafe {
+        ptr::copy_nonoverlapping(
+            information.base_address.cast::<u8>(),
+            clone,
+            information.region_size,
+        )
+    };
+    let cloned_address = unsafe { clone.add(offset) }.cast::<c_void>();
+    Ok((clone, cloned_address, information.region_size))
+}
+
+pub unsafe fn allocate_read_write(size: usize) -> Result<*mut u8, String> {
+    if size == 0 {
+        return Err("cannot allocate an empty memory region".to_owned());
+    }
+    let allocation = unsafe {
+        VirtualAlloc(
+            ptr::null_mut(),
+            size,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    }
+    .cast::<u8>();
+    if allocation.is_null() {
+        Err("VirtualAlloc(PAGE_READWRITE) failed".to_owned())
+    } else {
+        Ok(allocation)
+    }
+}
+
+pub unsafe fn protect_read_only(address: *mut u8, size: usize) -> Result<(), String> {
+    if address.is_null() || size == 0 {
+        return Err("invalid read-only memory range".to_owned());
+    }
+    let mut old_protect = 0u32;
+    if unsafe { VirtualProtect(address.cast(), size, PAGE_READONLY, &mut old_protect) } == 0 {
+        Err("VirtualProtect(PAGE_READONLY) failed".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+pub unsafe fn protect_read_write(address: *mut u8, size: usize) -> Result<(), String> {
+    if address.is_null() || size == 0 {
+        return Err("invalid read-write memory range".to_owned());
+    }
+    let mut old_protect = 0u32;
+    if unsafe { VirtualProtect(address.cast(), size, PAGE_READWRITE, &mut old_protect) } == 0 {
+        Err("VirtualProtect(PAGE_READWRITE) failed".to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 pub unsafe fn compare_exchange_pointer(

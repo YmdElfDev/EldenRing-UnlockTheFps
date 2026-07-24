@@ -86,6 +86,7 @@ const SWAP_CHAIN4_VTABLE_LEN: usize = 41;
 
 const OUTPUT_GET_DISPLAY_MODE_LIST_INDEX: usize = 8;
 const MAX_DISPLAY_MODE_COUNT: u32 = 16_384;
+const MAX_VTABLE_CLONE_REGION_SIZE: usize = 1024 * 1024;
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 static FACTORY_SEEN: AtomicBool = AtomicBool::new(false);
@@ -131,6 +132,9 @@ struct ShadowRecord {
 struct ShadowGeneration {
     vtable: usize,
     entry_count: usize,
+    entry_capacity: usize,
+    region_base: usize,
+    region_size: usize,
     next: *mut ShadowGeneration,
 }
 
@@ -938,7 +942,7 @@ unsafe fn release_shadow_object(object: *mut c_void, kind: ShadowKind) -> u32 {
         return 0;
     };
     let Some(function) =
-        (unsafe { load_record_function::<Release>(record, UNKNOWN_RELEASE_INDEX) })
+        (unsafe { load_saved_record_function::<Release>(record, UNKNOWN_RELEASE_INDEX) })
     else {
         return 0;
     };
@@ -962,37 +966,8 @@ unsafe fn install_shadow_vtable(
         .map_err(|_| "shadow-vtable installation lock is poisoned".to_owned())?;
     let current_vtable = unsafe { object_vtable(object)? };
     let existing = unsafe { find_shadow_record(object, kind) };
-    let publishing_new_record = existing.is_none();
 
-    let (root_vtable, known_entry_count, old_originals, current_owned_count) = if let Some(record) =
-        existing
-    {
-        let record = unsafe { &*record };
-        let generation = unsafe { find_shadow_generation(record, current_vtable) };
-        let owned_count = generation.map(|generation| generation.entry_count);
-        if owned_count.is_some_and(|count| count >= entry_count) {
-            return Ok(());
-        }
-        if owned_count.is_none() && current_vtable as usize != record.root_original_vtable {
-            log(format!(
-                "{kind:?} object now uses a foreign vtable; leaving the outer hook chain in control"
-            ));
-            return Ok(());
-        }
-        (
-            record.root_original_vtable as *mut *mut c_void,
-            record.entry_count.load(Ordering::Acquire),
-            record
-                .originals
-                .load(Ordering::Acquire)
-                .cast::<*mut c_void>(),
-            owned_count,
-        )
-    } else {
-        (current_vtable, 0, ptr::null_mut(), None)
-    };
-
-    if root_vtable.is_null() || entry_count == 0 {
+    if entry_count == 0 {
         return Err(format!("{kind:?} has no usable original vtable"));
     }
     for hook in hooks {
@@ -1004,27 +979,136 @@ unsafe fn install_shadow_vtable(
         }
     }
 
-    let root_entries = unsafe { std::slice::from_raw_parts(root_vtable, entry_count) };
-    let (originals, originals_entry_count) = if !old_originals.is_null()
-        && known_entry_count >= entry_count
-    {
-        (old_originals.cast::<c_void>(), known_entry_count)
-    } else {
-        let mut original_entries = root_entries.to_vec();
-        if !old_originals.is_null() {
-            let preserved = unsafe { std::slice::from_raw_parts(old_originals, known_entry_count) };
-            original_entries[..known_entry_count].copy_from_slice(preserved);
+    if let Some(record) = existing {
+        let record_ref = unsafe { &*record };
+        if let Some(generation) = unsafe { find_shadow_generation(record_ref, current_vtable) } {
+            if generation.entry_count >= entry_count {
+                return Ok(());
+            }
+            return unsafe { expand_owned_shadow(record_ref, generation, entry_count, hooks) };
         }
-        (
-            Box::leak(original_entries.into_boxed_slice())
-                .as_mut_ptr()
-                .cast::<c_void>(),
+        log(format!(
+            "{kind:?} object now uses a foreign vtable; leaving the outer hook chain in control"
+        ));
+        return Ok(());
+    }
+
+    let root_vtable = current_vtable;
+    let required_bytes = entry_count
+        .checked_mul(mem::size_of::<*mut c_void>())
+        .ok_or_else(|| "COM vtable size overflow".to_owned())?;
+    let (shadow_region, shadow_address, shadow_region_size) = unsafe {
+        windows::clone_memory_region_containing(
+            root_vtable.cast(),
+            mem::size_of::<*mut c_void>(),
+            required_bytes,
+            MAX_VTABLE_CLONE_REGION_SIZE,
+        )
+    }?;
+    let shadow = shadow_address.cast::<*mut c_void>();
+    let shadow_offset = (shadow as usize)
+        .checked_sub(shadow_region as usize)
+        .ok_or_else(|| "cloned COM vtable is outside its allocation".to_owned())?;
+    let entry_capacity = shadow_region_size
+        .checked_sub(shadow_offset)
+        .ok_or_else(|| "cloned COM vtable has an invalid offset".to_owned())?
+        / mem::size_of::<*mut c_void>();
+    let original_entries = unsafe { std::slice::from_raw_parts(shadow, entry_count) }.to_vec();
+    for hook in hooks {
+        if original_entries[hook.index].is_null() {
+            return Err(format!("{} original vtable entry is null", hook.name));
+        }
+        if original_entries[hook.index] == hook.replacement {
+            return Err(format!(
+                "{} original vtable entry already points at our replacement",
+                hook.name
+            ));
+        }
+    }
+    for hook in hooks {
+        unsafe { *shadow.add(hook.index) = hook.replacement };
+    }
+    unsafe { windows::protect_read_only(shadow_region, shadow_region_size) }?;
+
+    let originals = Box::leak(original_entries.into_boxed_slice())
+        .as_mut_ptr()
+        .cast::<c_void>();
+    let record = Box::into_raw(Box::new(ShadowRecord {
+        object: object as usize,
+        kind,
+        active: AtomicBool::new(true),
+        entry_count: AtomicUsize::new(entry_count),
+        root_original_vtable: root_vtable as usize,
+        live_root_slots: AtomicBool::new(unsafe {
+            windows::address_is_in_module(root_vtable.cast(), "dxgi.dll")
+        }),
+        originals: AtomicPtr::new(originals),
+        generations: AtomicPtr::new(ptr::null_mut()),
+        next: ptr::null_mut(),
+    }));
+    unsafe { publish_shadow_record(record) };
+    let record_ref = unsafe { &*record };
+
+    let installed = match unsafe {
+        windows::compare_exchange_pointer(
+            object.cast::<*mut c_void>(),
+            current_vtable.cast(),
+            shadow.cast(),
+        )
+    } {
+        Ok(installed) => installed,
+        Err(error) => {
+            record_ref.active.store(false, Ordering::Release);
+            return Err(error);
+        }
+    };
+    if !installed {
+        record_ref.active.store(false, Ordering::Release);
+        return Err(format!(
+            "{kind:?} object vtable changed while installing its shadow; leaving the winner in control"
+        ));
+    }
+
+    unsafe {
+        publish_shadow_generation(
+            record_ref,
+            shadow,
             entry_count,
+            entry_capacity,
+            shadow_region,
+            shadow_region_size,
         )
     };
-    let original_entries = unsafe {
-        std::slice::from_raw_parts(originals.cast::<*mut c_void>(), originals_entry_count)
-    };
+    Ok(())
+}
+
+unsafe fn expand_owned_shadow(
+    record: &ShadowRecord,
+    generation: &ShadowGeneration,
+    entry_count: usize,
+    hooks: &[VtableHook],
+) -> Result<(), String> {
+    if entry_count > generation.entry_capacity {
+        return Err(format!(
+            "expanded COM vtable requires {entry_count} entries, but its cloned memory region only has room for {}",
+            generation.entry_capacity
+        ));
+    }
+
+    let shadow = generation.vtable as *mut *mut c_void;
+    let old_entry_count = generation.entry_count;
+    let old_originals = record
+        .originals
+        .load(Ordering::Acquire)
+        .cast::<*mut c_void>();
+    if old_originals.is_null() {
+        return Err("shadow record has no original function table".to_owned());
+    }
+
+    let mut original_entries = unsafe { std::slice::from_raw_parts(shadow, entry_count) }.to_vec();
+    let preserved = unsafe { std::slice::from_raw_parts(old_originals, old_entry_count) };
+    original_entries[..old_entry_count].copy_from_slice(preserved);
+
     for hook in hooks {
         if original_entries[hook.index].is_null() {
             return Err(format!("{} original vtable entry is null", hook.name));
@@ -1037,83 +1121,43 @@ unsafe fn install_shadow_vtable(
         }
     }
 
-    let mut shadow_entries = if let Some(current_owned_count) = current_owned_count {
-        let mut entries = root_entries.to_vec();
-        let owned_count = current_owned_count.min(entry_count);
-        let current_entries = unsafe { std::slice::from_raw_parts(current_vtable, owned_count) };
-        entries[..owned_count].copy_from_slice(current_entries);
-        entries
-    } else {
-        root_entries.to_vec()
-    };
+    let originals = Box::leak(original_entries.into_boxed_slice())
+        .as_mut_ptr()
+        .cast::<c_void>();
+    unsafe {
+        windows::protect_read_write(generation.region_base as *mut u8, generation.region_size)
+    }?;
+    record.originals.store(originals, Ordering::Release);
+    record.entry_count.store(entry_count, Ordering::Release);
+
     for hook in hooks {
-        let wrapped_in_place = current_owned_count
-            .is_some_and(|current_owned_count| hook.index < current_owned_count)
-            && shadow_entries[hook.index] != hook.replacement;
+        let slot = unsafe { shadow.add(hook.index) };
+        let current = unsafe { *slot };
+        let wrapped_in_place = hook.index < old_entry_count && current != hook.replacement;
         if wrapped_in_place {
             log(format!(
-                "{} is wrapped in place by another module; preserving that outer hook during shadow-vtable expansion",
+                "{} is wrapped in place by another module; preserving that outer hook during interface expansion",
                 hook.name
             ));
-        } else {
-            shadow_entries[hook.index] = hook.replacement;
+        } else if current != hook.replacement {
+            unsafe { ptr::write(slot, hook.replacement) };
         }
     }
 
-    let shadow = Box::leak(shadow_entries.into_boxed_slice()).as_mut_ptr();
-
-    let record = if let Some(record) = existing {
-        record
-    } else {
-        let record = Box::into_raw(Box::new(ShadowRecord {
-            object: object as usize,
-            kind,
-            active: AtomicBool::new(true),
-            entry_count: AtomicUsize::new(originals_entry_count),
-            root_original_vtable: root_vtable as usize,
-            live_root_slots: AtomicBool::new(unsafe {
-                windows::address_is_in_module(root_vtable.cast(), "dxgi.dll")
-            }),
-            originals: AtomicPtr::new(originals),
-            generations: AtomicPtr::new(ptr::null_mut()),
-            next: ptr::null_mut(),
-        }));
-        unsafe { publish_shadow_record(record) };
-        record
+    let protection_result = unsafe {
+        windows::protect_read_only(generation.region_base as *mut u8, generation.region_size)
     };
-
-    let record_ref = unsafe { &*record };
-    record_ref.originals.store(originals, Ordering::Release);
-    record_ref
-        .entry_count
-        .store(originals_entry_count, Ordering::Release);
-
-    let installed = match unsafe {
-        windows::compare_exchange_pointer(
-            object.cast::<*mut c_void>(),
-            current_vtable.cast(),
-            shadow.cast(),
+    unsafe {
+        publish_shadow_generation(
+            record,
+            shadow,
+            entry_count,
+            generation.entry_capacity,
+            generation.region_base as *mut u8,
+            generation.region_size,
         )
-    } {
-        Ok(installed) => installed,
-        Err(error) => {
-            if publishing_new_record {
-                record_ref.active.store(false, Ordering::Release);
-            }
-            return Err(error);
-        }
     };
-    if !installed {
-        if publishing_new_record {
-            record_ref.active.store(false, Ordering::Release);
-        }
-        return Err(format!(
-            "{kind:?} object vtable changed while installing its shadow; leaving the winner in control"
-        ));
-    }
-
-    unsafe { publish_shadow_generation(record_ref, shadow, entry_count) };
-    Ok(())
+    protection_result
 }
 
 unsafe fn publish_shadow_record(record: *mut ShadowRecord) {
@@ -1133,11 +1177,17 @@ unsafe fn publish_shadow_generation(
     record: &ShadowRecord,
     vtable: *mut *mut c_void,
     entry_count: usize,
+    entry_capacity: usize,
+    region_base: *mut u8,
+    region_size: usize,
 ) {
     let head = record.generations.load(Ordering::Acquire);
     let generation = Box::into_raw(Box::new(ShadowGeneration {
         vtable: vtable as usize,
         entry_count,
+        entry_capacity,
+        region_base: region_base as usize,
+        region_size,
         next: head,
     }));
     record.generations.store(generation, Ordering::Release);
@@ -1212,7 +1262,10 @@ fn shadow_replacement(kind: ShadowKind, index: usize) -> Option<*mut c_void> {
     }
 }
 
-unsafe fn load_record_function<T: Copy>(record: *mut ShadowRecord, index: usize) -> Option<T> {
+unsafe fn load_saved_record_function<T: Copy>(
+    record: *mut ShadowRecord,
+    index: usize,
+) -> Option<T> {
     let record = unsafe { &*record };
     if index >= record.entry_count.load(Ordering::Acquire) {
         return None;
@@ -1224,21 +1277,28 @@ unsafe fn load_record_function<T: Copy>(record: *mut ShadowRecord, index: usize)
     if originals.is_null() {
         return None;
     }
-
     let saved = unsafe { *originals.add(index) };
-    let pointer = if record.live_root_slots.load(Ordering::Acquire) {
-        let root = record.root_original_vtable as *mut *mut c_void;
+    (!saved.is_null()).then(|| unsafe { mem::transmute_copy::<*mut c_void, T>(&saved) })
+}
+
+unsafe fn load_record_function<T: Copy>(record: *mut ShadowRecord, index: usize) -> Option<T> {
+    let record_ref = unsafe { &*record };
+    let saved_pointer = unsafe { load_saved_record_function::<*mut c_void>(record, index)? };
+    let pointer = if record_ref.live_root_slots.load(Ordering::Acquire) {
+        let root = record_ref.root_original_vtable as *mut *mut c_void;
         // A vtable-patching overlay such as GG may update the shared DXGI table
         // after this object's shadow was installed. Follow that live external
         // chain, while refusing to call back into our own replacement.
         let current_root = unsafe { ptr::read_volatile(root.add(index)) };
-        if !current_root.is_null() && shadow_replacement(record.kind, index) != Some(current_root) {
+        if !current_root.is_null()
+            && shadow_replacement(record_ref.kind, index) != Some(current_root)
+        {
             current_root
         } else {
-            saved
+            saved_pointer
         }
     } else {
-        saved
+        saved_pointer
     };
     (!pointer.is_null()).then(|| unsafe { mem::transmute_copy::<*mut c_void, T>(&pointer) })
 }
@@ -1460,6 +1520,12 @@ unsafe fn read_u32(base: *mut u8, offset: usize) -> u32 {
 mod tests {
     use super::*;
 
+    #[link(name = "dxgi")]
+    unsafe extern "system" {
+        #[link_name = "CreateDXGIFactory1"]
+        fn system_create_dxgi_factory1(riid: *const Guid, factory: *mut *mut c_void) -> HResult;
+    }
+
     static TEST_CHAIN_LOCK: Mutex<()> = Mutex::new(());
     static TEST_UNLOCK_CALLS: AtomicUsize = AtomicUsize::new(0);
     static TEST_EXTERNAL_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -1468,6 +1534,9 @@ mod tests {
     static TEST_BASE_B_CALLS: AtomicUsize = AtomicUsize::new(0);
     static TEST_RELEASE_CALLS: AtomicUsize = AtomicUsize::new(0);
     static TEST_EXTERNAL_NEXT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    const TEST_REGION_SIZE: usize = 64 * 1024;
+    const TEST_VTABLE_OFFSET: usize = 4096 + mem::size_of::<*mut c_void>();
+    const TEST_VTABLE_CAPACITY: usize = 512;
 
     fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
@@ -1496,10 +1565,19 @@ mod tests {
     }
 
     fn leak_vtable(entry_count: usize) -> *mut *mut c_void {
-        let entries = (0..entry_count)
-            .map(|index| fake_pointer(index + 1))
-            .collect::<Vec<_>>();
-        Box::leak(entries.into_boxed_slice()).as_mut_ptr()
+        assert!(entry_count <= TEST_VTABLE_CAPACITY);
+        leak_vtable_at_offset(TEST_VTABLE_OFFSET, TEST_VTABLE_CAPACITY)
+    }
+
+    fn leak_vtable_at_offset(offset: usize, entry_capacity: usize) -> *mut *mut c_void {
+        assert_eq!(offset % mem::align_of::<*mut c_void>(), 0);
+        assert!(offset + entry_capacity * mem::size_of::<*mut c_void>() <= TEST_REGION_SIZE);
+        let region = unsafe { windows::allocate_read_write(TEST_REGION_SIZE) }.unwrap();
+        let vtable = unsafe { region.add(offset) }.cast::<*mut c_void>();
+        for index in 0..entry_capacity {
+            unsafe { *vtable.add(index) = fake_pointer(index + 1) };
+        }
+        vtable
     }
 
     fn leak_object(vtable: *mut *mut c_void) -> *mut c_void {
@@ -1607,6 +1685,22 @@ mod tests {
         assert_eq!(mem::size_of::<SwapChainDesc>(), 72);
         assert_eq!(mem::offset_of!(SwapChainDesc, output_window), 48);
         assert_eq!(mem::offset_of!(SwapChainDesc, windowed), 56);
+    }
+
+    #[test]
+    fn real_dxgi_factory_survives_shadowing_and_final_release() {
+        let mut factory = ptr::null_mut();
+        let result = unsafe { system_create_dxgi_factory1(&IID_IDXGI_FACTORY6, &mut factory) };
+        assert!(result >= S_OK_MINIMUM);
+        assert!(!factory.is_null());
+
+        let root = unsafe { object_vtable(factory) }.unwrap();
+        unsafe { patch_factory(factory, FACTORY6_VTABLE_LEN) }.unwrap();
+        let shadow = unsafe { object_vtable(factory) }.unwrap();
+        assert_ne!(shadow, root);
+
+        let release: Release = unsafe { mem::transmute(*shadow.add(UNKNOWN_RELEASE_INDEX)) };
+        assert_eq!(unsafe { release(factory) }, 0);
     }
 
     #[test]
@@ -1775,8 +1869,12 @@ mod tests {
         let unlock = unsafe { *shadow.add(SWAP_CHAIN_PRESENT_INDEX) };
         TEST_EXTERNAL_NEXT.store(unlock, Ordering::Release);
         unsafe {
-            *shadow.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_external_after_present);
+            windows::write_pointer(
+                shadow.add(SWAP_CHAIN_PRESENT_INDEX),
+                present_pointer(test_external_after_present),
+            )
         }
+        .unwrap();
 
         assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
         assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 1);
@@ -1847,9 +1945,8 @@ mod tests {
         .unwrap();
         let short_shadow = unsafe { object_vtable(object) }.unwrap();
         let outer = present_pointer(test_external_after_present);
-        unsafe {
-            *short_shadow.add(SWAP_CHAIN_PRESENT_INDEX) = outer;
-        }
+        unsafe { windows::write_pointer(short_shadow.add(SWAP_CHAIN_PRESENT_INDEX), outer) }
+            .unwrap();
 
         unsafe {
             install_shadow_vtable(
@@ -1861,7 +1958,7 @@ mod tests {
         }
         .unwrap();
         let expanded = unsafe { object_vtable(object) }.unwrap();
-        assert_ne!(expanded, short_shadow);
+        assert_eq!(expanded, short_shadow);
         assert_eq!(unsafe { *expanded.add(SWAP_CHAIN_PRESENT_INDEX) }, outer);
         assert_eq!(
             unsafe { *expanded.add(SWAP_CHAIN3_VTABLE_LEN - 1) },
@@ -1974,7 +2071,7 @@ mod tests {
         .unwrap();
         let expanded = unsafe { object_vtable(object) }.unwrap();
 
-        assert_ne!(expanded, short_shadow);
+        assert_eq!(expanded, short_shadow);
         for (index, expected) in [
             (FACTORY_QUERY_INTERFACE_INDEX, query_interface),
             (FACTORY_CREATE_SWAP_CHAIN_INDEX, create_swap_chain),
@@ -1993,6 +2090,60 @@ mod tests {
         assert_eq!(
             unsafe { std::slice::from_raw_parts(root, FACTORY4_VTABLE_LEN) },
             root_entries
+        );
+    }
+
+    #[test]
+    fn rejects_a_vtable_without_space_for_its_negative_prefix() {
+        let root = leak_vtable_at_offset(0, SWAP_CHAIN_VTABLE_LEN);
+        let object = leak_object(root);
+
+        let error = unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap_err();
+
+        assert!(error.contains("required prefix"));
+        assert_eq!(unsafe { object_vtable(object) }.unwrap(), root);
+    }
+
+    #[test]
+    fn rejects_expansion_beyond_the_cloned_region_capacity() {
+        let offset = TEST_REGION_SIZE - SWAP_CHAIN_VTABLE_LEN * mem::size_of::<*mut c_void>();
+        let root = leak_vtable_at_offset(offset, SWAP_CHAIN_VTABLE_LEN);
+        let object = leak_object(root);
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        let short_shadow = unsafe { object_vtable(object) }.unwrap();
+
+        let error = unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN4_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap_err();
+
+        assert!(error.contains("only has room"));
+        assert_eq!(unsafe { object_vtable(object) }.unwrap(), short_shadow);
+        let record = unsafe { find_shadow_record(object, ShadowKind::SwapChain) }.unwrap();
+        assert_eq!(
+            unsafe { &*record }.entry_count.load(Ordering::Acquire),
+            SWAP_CHAIN_VTABLE_LEN
         );
     }
 
@@ -2084,8 +2235,13 @@ mod tests {
     }
 
     #[test]
-    fn does_not_overwrite_a_foreign_object_vtable() {
+    fn leaves_a_foreign_outer_vtable_in_control_without_recursive_rewrapping() {
+        let _guard = TEST_CHAIN_LOCK.lock().unwrap();
+        reset_test_call_counts();
         let root = leak_vtable(SWAP_CHAIN4_VTABLE_LEN);
+        unsafe {
+            *root.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_base_present);
+        }
         let object = leak_object(root);
         unsafe {
             install_shadow_vtable(
@@ -2096,11 +2252,15 @@ mod tests {
             )
         }
         .unwrap();
+        let shadow = unsafe { object_vtable(object) }.unwrap();
+        let unlock = unsafe { *shadow.add(SWAP_CHAIN_PRESENT_INDEX) };
 
         let foreign = leak_vtable(SWAP_CHAIN4_VTABLE_LEN);
         unsafe {
+            *foreign.add(SWAP_CHAIN_PRESENT_INDEX) = present_pointer(test_external_after_present);
             *object.cast::<*mut *mut c_void>() = foreign;
         }
+        TEST_EXTERNAL_NEXT.store(unlock, Ordering::Release);
         unsafe {
             install_shadow_vtable(
                 object,
@@ -2112,6 +2272,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(unsafe { object_vtable(object) }.unwrap(), foreign);
+        assert_eq!(unsafe { call_present(object) }, S_OK_MINIMUM);
+        assert_eq!(TEST_EXTERNAL_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_UNLOCK_CALLS.load(Ordering::Acquire), 1);
+        assert_eq!(TEST_BASE_CALLS.load(Ordering::Acquire), 1);
     }
 
     #[test]
