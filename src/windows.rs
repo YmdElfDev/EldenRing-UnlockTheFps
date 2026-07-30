@@ -228,21 +228,11 @@ pub unsafe fn clone_memory_region_containing(
     {
         return Err("COM vtable is not in a readable committed region".to_owned());
     }
-    if information.region_size > maximum_region_size {
-        return Err(format!(
-            "COM vtable memory region is unexpectedly large ({} bytes)",
-            information.region_size
-        ));
-    }
-
     let base = information.base_address as usize;
     let source = address as usize;
     let offset = source
         .checked_sub(base)
         .ok_or_else(|| "COM vtable is outside its queried memory region".to_owned())?;
-    if offset < required_bytes_before_address {
-        return Err("COM vtable memory region does not contain its required prefix".to_owned());
-    }
     let required_end = offset
         .checked_add(required_bytes_after_address)
         .ok_or_else(|| "COM vtable clone size overflow".to_owned())?;
@@ -250,16 +240,32 @@ pub unsafe fn clone_memory_region_containing(
         return Err("COM vtable extends beyond its readable memory region".to_owned());
     }
 
-    let clone = unsafe { allocate_read_write(information.region_size) }?;
+    // Some DXGI implementations place their COM vtable at the first byte of a
+    // committed region, while others leave space for a negative metadata slot.
+    // Preserve an existing prefix when present and synthesize zero-filled space
+    // when it is absent so the shadow vtable works with both layouts.
+    let prefix_padding = required_bytes_before_address.saturating_sub(offset);
+    let clone_size = information
+        .region_size
+        .checked_add(prefix_padding)
+        .ok_or_else(|| "COM vtable clone size overflow".to_owned())?;
+    if clone_size > maximum_region_size {
+        return Err(format!(
+            "COM vtable memory clone is unexpectedly large ({clone_size} bytes)"
+        ));
+    }
+
+    let clone = unsafe { allocate_read_write(clone_size) }?;
     unsafe {
+        ptr::write_bytes(clone, 0, prefix_padding);
         ptr::copy_nonoverlapping(
             information.base_address.cast::<u8>(),
-            clone,
+            clone.add(prefix_padding),
             information.region_size,
         )
     };
-    let cloned_address = unsafe { clone.add(offset) }.cast::<c_void>();
-    Ok((clone, cloned_address, information.region_size))
+    let cloned_address = unsafe { clone.add(prefix_padding + offset) }.cast::<c_void>();
+    Ok((clone, cloned_address, clone_size))
 }
 
 pub unsafe fn allocate_read_write(size: usize) -> Result<*mut u8, String> {

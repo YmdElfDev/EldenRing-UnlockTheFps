@@ -2094,11 +2094,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_vtable_without_space_for_its_negative_prefix() {
-        let root = leak_vtable_at_offset(0, SWAP_CHAIN_VTABLE_LEN);
+    fn supports_a_vtable_at_the_start_of_its_memory_region() {
+        let root = leak_vtable_at_offset(0, SWAP_CHAIN4_VTABLE_LEN);
+        let root_last_entry = unsafe { *root.add(SWAP_CHAIN4_VTABLE_LEN - 1) };
         let object = leak_object(root);
 
-        let error = unsafe {
+        unsafe {
             install_shadow_vtable(
                 object,
                 ShadowKind::SwapChain,
@@ -2106,10 +2107,36 @@ mod tests {
                 &present_hook(),
             )
         }
-        .unwrap_err();
+        .unwrap();
 
-        assert!(error.contains("required prefix"));
-        assert_eq!(unsafe { object_vtable(object) }.unwrap(), root);
+        let shadow = unsafe { object_vtable(object) }.unwrap();
+        assert_ne!(shadow, root);
+        assert_eq!(
+            unsafe { *shadow.add(SWAP_CHAIN_PRESENT_INDEX) },
+            present_pointer(test_unlock_present)
+        );
+
+        let record = unsafe { find_shadow_record(object, ShadowKind::SwapChain) }.unwrap();
+        let generation = unsafe { &*record }.generations.load(Ordering::Acquire);
+        assert!(!generation.is_null());
+        let prefix_size = shadow as usize - unsafe { &*generation }.region_base;
+        assert!(prefix_size >= mem::size_of::<*mut c_void>());
+        assert!(unsafe { *shadow.sub(1) }.is_null());
+
+        unsafe {
+            install_shadow_vtable(
+                object,
+                ShadowKind::SwapChain,
+                SWAP_CHAIN4_VTABLE_LEN,
+                &present_hook(),
+            )
+        }
+        .unwrap();
+        assert_eq!(unsafe { object_vtable(object) }.unwrap(), shadow);
+        assert_eq!(
+            unsafe { *shadow.add(SWAP_CHAIN4_VTABLE_LEN - 1) },
+            root_last_entry
+        );
     }
 
     #[test]
