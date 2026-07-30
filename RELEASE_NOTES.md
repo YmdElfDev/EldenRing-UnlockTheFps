@@ -1,14 +1,12 @@
-# UnlockTheFps 0.4.1
+# UnlockTheFps 0.4.3
 
-## Compatibility fixes
+## DXGI compatibility fix
 
-- Fixed a startup crash when UnlockTheFps was loaded together with Boss Checklist Overlay.
-- Reworked the DXGI factory and swap-chain hooks to coexist with overlays that hook DXGI before
-  or after UnlockTheFps.
-- Preserved the complete DXGI implementation vtable, including private entries used during COM
-  object destruction. This prevents the startup crash that could also occur when the experimental
-  compatibility build was loaded by itself.
-- Added safeguards for third-party vtable replacements, interface expansion, and unsupported
-  memory layouts.
+- Fixed swap-chain hooking on DXGI implementations that place a COM vtable at the beginning of
+  its memory region. The previous compatibility check rejected this valid layout, which left the
+  presentation hooks inactive and could keep the game at 60 FPS.
+- Added regression coverage for the affected memory layout and later DXGI interface expansion.
+- Verified unlocked presentation on a 60 Hz display with fullscreen VSync disabled and on a
+  cloud PC exposing a 120 Hz fullscreen mode with fullscreen VSync either enabled or disabled.
 
 No configuration changes are required. Existing `UnlockTheFps.ini` files remain compatible.
