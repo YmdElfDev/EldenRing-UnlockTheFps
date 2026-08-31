@@ -1,15 +1,27 @@
 param(
     [switch]$NoDeploy,
+    [string]$DeployDirectory,
     [string]$ModEngineRoot
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = $PSScriptRoot
 $Target = 'x86_64-pc-windows-msvc'
+$ManifestPath = Join-Path $ProjectRoot 'packaging/manifest.psd1'
+$HasDeployDirectory = -not [string]::IsNullOrWhiteSpace($DeployDirectory)
+$HasModEngineRoot = -not [string]::IsNullOrWhiteSpace($ModEngineRoot)
+
+if ($NoDeploy -and ($HasDeployDirectory -or $HasModEngineRoot)) {
+    throw '-NoDeploy cannot be combined with a deployment directory.'
+}
+if ($HasDeployDirectory -and $HasModEngineRoot) {
+    throw 'Use either -DeployDirectory or the legacy -ModEngineRoot parameter, not both.'
+}
 
 Push-Location -LiteralPath $ProjectRoot
 try {
-    cargo build --release --target $Target
+    cargo build --locked --release --target $Target
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
@@ -19,31 +31,38 @@ try {
         throw "Build completed but DLL was not found: $Dll"
     }
 
-    if (-not $NoDeploy) {
-        if ([string]::IsNullOrWhiteSpace($ModEngineRoot)) {
-            $ModEngineRoot = Join-Path $ProjectRoot '../..'
+    if (-not $NoDeploy -and ($HasDeployDirectory -or $HasModEngineRoot)) {
+        if ($HasDeployDirectory) {
+            $Destination = [System.IO.Path]::GetFullPath($DeployDirectory)
+        } else {
+            $ModEngineRoot = [System.IO.Path]::GetFullPath($ModEngineRoot)
+            $Destination = Join-Path $ModEngineRoot 'mods/eldenring/UnlockTheFps'
+            $Destination = [System.IO.Path]::GetFullPath($Destination)
+            Write-Warning '-ModEngineRoot uses the legacy mods/eldenring layout; prefer -DeployDirectory.'
         }
-        $ModEngineRoot = [System.IO.Path]::GetFullPath($ModEngineRoot)
-        $Destination = Join-Path $ModEngineRoot 'mods/eldenring/UnlockTheFps'
-        $Destination = [System.IO.Path]::GetFullPath($Destination)
         New-Item -ItemType Directory -Force -Path $Destination | Out-Null
         Copy-Item -LiteralPath $Dll -Destination (Join-Path $Destination 'UnlockTheFps.dll') -Force
 
-        $DestinationIni = Join-Path $Destination 'UnlockTheFps.ini'
-        if (-not (Test-Path -LiteralPath $DestinationIni)) {
-            Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UnlockTheFps.ini') -Destination $DestinationIni
-        }
+        $Manifest = Import-PowerShellDataFile -LiteralPath $ManifestPath
+        foreach ($File in $Manifest.Files) {
+            if (-not $File.Deploy) {
+                continue
+            }
 
-        $DestinationChineseIni = Join-Path $Destination 'UnlockTheFps.zh-CN.ini'
-        if (-not (Test-Path -LiteralPath $DestinationChineseIni)) {
-            Copy-Item -LiteralPath (Join-Path $ProjectRoot 'UnlockTheFps.zh-CN.ini') -Destination $DestinationChineseIni
-        }
-
-        foreach ($Document in @('README.txt', 'README.zh-CN.txt', 'LICENSE.md', 'THIRD_PARTY_NOTICES.md')) {
-            Copy-Item -LiteralPath (Join-Path $ProjectRoot $Document) -Destination (Join-Path $Destination $Document) -Force
+            $Source = Join-Path $ProjectRoot $File.Source
+            $DestinationFile = Join-Path $Destination $File.Destination
+            if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
+                throw "Required deployment file was not found: $($File.Source)"
+            }
+            if ($File.PreserveOnDeploy -and (Test-Path -LiteralPath $DestinationFile)) {
+                continue
+            }
+            Copy-Item -LiteralPath $Source -Destination $DestinationFile -Force
         }
 
         Write-Host "Deployed to $Destination"
+    } else {
+        Write-Host "Built $Dll"
     }
 } finally {
     Pop-Location

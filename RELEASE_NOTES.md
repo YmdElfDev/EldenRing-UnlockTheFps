@@ -1,5 +1,13 @@
 # UnlockTheFps 0.4.3
 
+## Elden Ring 1.17 compatibility
+
+- Verified that the existing 0.4.3 DLL remains compatible with Elden Ring App Ver. 1.17 /
+  Calibrations Ver. 1.17; no binary or configuration change is required.
+- Confirmed that both executable signatures remain unique and that the patched frame-time and
+  fullscreen refresh-rate operations retain the same semantics as App Ver. 1.16.2.
+- Added regression fixtures using the matching instruction contexts from both game versions.
+
 ## DXGI compatibility fix
 
 - Fixed swap-chain hooking on DXGI implementations that place a COM vtable at the beginning of

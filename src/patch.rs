@@ -310,4 +310,57 @@ mod tests {
     fn scanner_handles_short_data() {
         assert!(find_offsets(&[0xC7], FRAMELOCK_PRIMARY).is_empty());
     }
+
+    #[test]
+    fn elden_ring_1_16_2_and_1_17_frame_context_targets_the_same_frametime() {
+        // This basic block is byte-for-byte identical in eldenring.exe 2.6.2.0 and 2.7.0.0.
+        // The executable update moved it by 0x1E00 RVA without changing its control flow.
+        let context = [
+            0x02, 0x00, 0x00, 0xE9, 0x90, 0x00, 0x00, 0x00, 0xC7, 0x43, 0x18, 0x02, 0x00, 0x00,
+            0x00, 0xC7, 0x43, 0x1C, 0x89, 0x88, 0x08, 0x3D, 0xEB, 0x79, 0x89, 0x73, 0x18, 0xC7,
+            0x43, 0x1C, 0x89, 0x88, 0x88, 0x3C, 0xEB, 0x6D, 0x89, 0x73, 0x18, 0xEB, 0xC7, 0x89,
+            0x73, 0x18, 0xC7, 0x43, 0x1C, 0x89, 0x88, 0x08, 0x3D, 0xEB, 0x5C, 0xC7, 0x43, 0x1C,
+            0x61, 0x0B, 0x36, 0x3B, 0xEB, 0x4F,
+        ];
+
+        let primary = find_offsets(&context, FRAMELOCK_PRIMARY);
+        let fuzzy = find_offsets(&context, FRAMELOCK_FUZZY);
+        assert_eq!(primary, vec![27]);
+        assert_eq!(fuzzy, vec![24]);
+
+        let primary_target = primary[0] + FRAMELOCK_PRIMARY_PATCH_OFFSET;
+        let fuzzy_target = fuzzy[0] + FRAMELOCK_FUZZY_PATCH_OFFSET;
+        assert_eq!(primary_target, fuzzy_target);
+        let bits = u32::from_le_bytes(
+            context[primary_target..primary_target + 4]
+                .try_into()
+                .unwrap(),
+        );
+        assert_eq!(bits, 0x3C88_8889);
+        assert!((1.0 / f32::from_bits(bits) - 60.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn elden_ring_1_16_2_and_1_17_refresh_context_targets_the_numerator() {
+        // Both executable versions use this fallback DXGI refresh-rate fraction: 60 / 1 Hz.
+        let context = [
+            0x01, 0x00, 0x00, 0x74, 0x15, 0x39, 0x8B, 0x50, 0x01, 0x00, 0x00, 0x76, 0x0D, 0x48,
+            0x8B, 0x83, 0x4C, 0x01, 0x00, 0x00, 0x48, 0x89, 0x45, 0xEF, 0xEB, 0x0E, 0xC7, 0x45,
+            0xEF, 0x3C, 0x00, 0x00, 0x00, 0xC7, 0x45, 0xF3, 0x01, 0x00, 0x00, 0x00, 0x8B, 0x87,
+            0xBC, 0x0E, 0x00, 0x00, 0x44, 0x8B, 0xB3, 0x54, 0x01, 0x00, 0x00, 0x45, 0x85, 0xF6,
+            0x0F, 0x10, 0x83, 0x44, 0x01, 0x00, 0x00, 0x44,
+        ];
+
+        let matches = find_offsets(&context, HERTZ_LOCK);
+        assert_eq!(matches, vec![24]);
+        let numerator = matches[0] + HERTZ_LOCK_PATCH_OFFSET;
+        assert_eq!(
+            u32::from_le_bytes(context[numerator..numerator + 4].try_into().unwrap()),
+            60
+        );
+        assert_eq!(
+            u32::from_le_bytes(context[numerator + 7..numerator + 11].try_into().unwrap()),
+            1
+        );
+    }
 }

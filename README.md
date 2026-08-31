@@ -2,147 +2,155 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-`UnlockTheFps.dll` is a 64-bit Rust native mod for Elden Ring and ModEngine3. It ports the
-frame-time and fullscreen refresh-rate memory patches from
-[`luca2040/EldenRingAutoFPSUnlocker`](https://github.com/luca2040/EldenRingAutoFPSUnlocker)
-into the game process.
+This is the source repository for `UnlockTheFps`, a 64-bit Rust native mod that removes Elden
+Ring's 60 FPS limit inside a ModEngine3-launched process. It also supports a configurable software
+frame-rate cap, exclusive-fullscreen display-mode selection, and process-local fullscreen VSync
+control without changing NVIDIA or AMD driver profiles.
 
-The mainline version supports high-refresh-rate VSync in exclusive fullscreen. In addition to
-applying the memory patches synchronously in ModEngine3's `before_game_main` phase, it captures
-the game's DXGI swap chain, selects the supported fullscreen display mode closest to the
-configured refresh rate, and controls the fullscreen `Present` synchronization interval.
-Windowed and borderless presentation keep the interval selected by the game.
+Players looking for installation, configuration, troubleshooting, or uninstallation instructions
+should use the [English release guide](docs/release/README.md) or the
+[Simplified Chinese release guide](docs/release/README.zh-CN.md).
 
-The repository keeps three user-facing versions:
+## Compatibility status
 
-- `main`: verified high-refresh-rate VSync support in exclusive fullscreen.
-- `legacy/manual-driver-vsync-off`: initial memory-patch version; the driver must override the
-  game's VSync.
-- `legacy/process-local-vsync-off`: verified process-local VSync-off behavior in exclusive
-  fullscreen.
+| Elden Ring | Executable file version | Result |
+| --- | --- | --- |
+| App Ver. 1.16.2 / Calibrations Ver. 1.16.1 | 2.6.2.0 | Supported |
+| App Ver. 1.17 / Calibrations Ver. 1.17 | 2.7.0.0 | Supported by the same 0.4.3 DLL |
 
-## Build and deploy
+The two memory signatures still have one unique match each in App Ver. 1.17, and the relevant
+machine-code blocks retain the same semantics as 1.16.2. Only their RVAs moved. The mod does not
+read `regulation.bin` or other game-data archives, so its compatibility boundary follows the App
+version rather than the Calibrations version. See the
+[compatibility analysis](docs/compatibility.md) for evidence and test limits.
 
-Run from PowerShell:
+## Repository layout
+
+```text
+.
+|-- .github/workflows/       CI and tagged-release automation
+|-- docs/
+|   |-- compatibility.md     Reverse-engineering compatibility record
+|   `-- release/             Player-facing files copied into release archives
+|-- packaging/
+|   `-- manifest.psd1        Shared deployment and release-package file list
+|-- scripts/
+|   `-- package.ps1          Reproducible package and checksum entry point
+|-- src/                     Rust DLL source
+|-- build.ps1                Developer build and optional local deployment
+|-- RELEASE_NOTES.md         Notes for the current Cargo package version
+|-- UnlockTheFps.ini         Runtime default configuration
+`-- UnlockTheFps.zh-CN.ini   Translated configuration example
+```
+
+`target/` contains all generated DLLs, staging directories, ZIP archives, checksums, and temporary
+reverse-engineering output. Release inputs are tracked outside `target/`; generated artifacts are
+never source files.
+
+## Runtime design
+
+- `src/lib.rs` owns DLL initialization, the ModEngine3 initializer, configuration loading, and the
+  ordering between the patch worker and game startup.
+- `src/patch.rs` scans executable PE sections for unique contextual signatures and applies the
+  frame-time and fullscreen-refresh patches.
+- `src/dxgi.rs` captures DXGI factories and swap chains, maintains overlay-compatible shadow
+  vtables, selects the closest supported exclusive-fullscreen mode, and controls fullscreen
+  `Present` synchronization.
+- `src/windows.rs` contains the minimal Win32 memory, module, thread, and atomic-pointer helpers.
+- `src/config.rs` parses the INI and keeps compatibility with the 0.3.x
+  `disable_fullscreen_vsync` key.
+
+All memory and vtable changes are process-local. `DllMain` keeps loader-lock work minimal; file I/O,
+signature scanning, and hook installation happen on the initialization worker.
+
+## Build and checks
+
+Requirements are 64-bit Windows, a stable Rust toolchain, and the
+`x86_64-pc-windows-msvc` target.
 
 ```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+cargo test --locked --target x86_64-pc-windows-msvc
 .\build.ps1
 ```
 
-The script builds with the `x86_64-pc-windows-msvc` target and deploys these files without
-overwriting an existing INI:
-
-```text
-mods/eldenring/UnlockTheFps/UnlockTheFps.dll
-mods/eldenring/UnlockTheFps/UnlockTheFps.ini
-mods/eldenring/UnlockTheFps/UnlockTheFps.zh-CN.ini
-```
-
-Use `./build.ps1 -NoDeploy` to build only.
-
-After moving the source project elsewhere, pass the ModEngine3 directory explicitly:
+`build.ps1` builds only unless a destination is explicitly supplied. To deploy beside a selected
+`.me3` profile, pass the final mod directory:
 
 ```powershell
-.\build.ps1 -ModEngineRoot "D:\Apps\ModEngine"
+.\build.ps1 -DeployDirectory "$env:LOCALAPPDATA\garyttierney\me3\config\profiles\natives\UnlockTheFps"
 ```
 
-## ModEngine3 configuration
+The DLL is overwritten, but an existing `UnlockTheFps.ini` or `UnlockTheFps.zh-CN.ini` is
+preserved. Deployment and release packaging both read `packaging/manifest.psd1`, so they use the
+same player documentation and support files.
 
-For exclusive-fullscreen support, early loading and the named initializer are required:
+`-ModEngineRoot` remains available for the repository's legacy `mods/eldenring/UnlockTheFps`
+layout, but new setups should use `-DeployDirectory` because ModEngine3 paths are relative to the
+selected `.me3` profile.
+
+## Build a release archive
+
+```powershell
+.\scripts\package.ps1
+```
+
+This command validates the Cargo version and `RELEASE_NOTES.md`, builds the locked release target,
+stages a single `UnlockTheFps/` directory, and creates these files under `target/package/`:
+
+```text
+UnlockTheFps-v<version>-win64.zip
+UnlockTheFps-v<version>-win64.zip.sha256
+```
+
+Use `-NoBuild` only when the current release DLL has already been built and is known to be current.
+GitHub's release workflow invokes the same script instead of maintaining a second package recipe.
+
+## ModEngine3 integration contract
+
+The native entry must load early and call the exported initializer:
 
 ```toml
 [[natives]]
 enabled = true
 load_early = true
 initializer = { function = "unlock_the_fps_init" }
-path = "mods/eldenring/UnlockTheFps/UnlockTheFps.dll"
+path = "natives/UnlockTheFps/UnlockTheFps.dll"
 ```
 
-The DLL resolves its INI and log relative to its own module path, not the ModEngine3 working
-directory. `UnlockTheFps.log` is recreated beside the DLL on every launch.
+The DLL resolves `UnlockTheFps.ini` and `UnlockTheFps.log` relative to its own module path. The
+plain native configuration can load the DLL, but without the initializer it cannot guarantee that
+the memory patches finish before the game continues.
 
-`load_early` moves the DLL from `after_game_main` to `before_game_main`. The initializer waits for
-the background patch worker to finish before ModEngine3 lets the game continue. The plain native
-configuration remains compatible, but it does not provide this ordering guarantee.
+## Compatibility work for a new game version
 
-## INI
+1. Scan every executable PE section and require exactly one match for each signature.
+2. Compare enough surrounding instructions to establish that the patched operand has the same
+   meaning; matching bytes alone are not sufficient evidence.
+3. Add or update regression fixtures in `src/patch.rs` when the target context changes.
+4. Run format, Clippy, and the full Windows-target test suite.
+5. Request an offline runtime test for frame pacing, exclusive fullscreen, VSync on/off, and log
+   output before describing a new version as fully tested.
 
-The DLL reads only the file named `UnlockTheFps.ini`. `UnlockTheFps.zh-CN.ini` is a translated
-reference with identical keys; copy its comments and values into `UnlockTheFps.ini` if desired.
+Never commit game executables, decompiler projects, extracted proprietary assets, logs, or local
+Nexus drafts.
 
-```ini
-[FRAMERATE]
-target_framerate = 120
-unlock_refresh_rate = 1
-fullscreen_vsync = 1
-fullscreen_refresh_rate = 0
-```
+## Branch history
 
-`target_framerate` accepts integer values from 10 through 1000. `unlock_refresh_rate` controls
-the game's fullscreen 60 Hz constant and does not change the Windows desktop refresh rate.
-`fullscreen_vsync` selects a fullscreen `SyncInterval` of 1 when enabled and 0 when disabled.
-`fullscreen_refresh_rate = 0` uses `target_framerate` as the requested display refresh rate;
-otherwise it accepts an integer from 10 through 1000. Both forms specify a request, not a
-guaranteed exact mode. The closest enumerated mode for the game's current resolution and DXGI
-format is selected, so fractional modes such as 119.88 or 240.016 Hz remain valid.
+The current mainline includes high-refresh exclusive-fullscreen VSync and the overlay-compatible
+DXGI vtable work. Historical branches remain for comparison:
 
-### Requested and actual refresh rates
+- `legacy/manual-driver-vsync-off`: the original memory-patch implementation.
+- `legacy/process-local-vsync-off`: the first verified process-local fullscreen VSync-off hook.
+- `experiment/dxgi-overlay-compat`: the overlay-safe DXGI hook experiment before it was prepared
+  for release.
 
-The mod cannot create a display mode that DXGI and the graphics driver do not advertise. The
-available list depends on the monitor EDID, resolution, connection bandwidth, GPU driver, pixel
-format, HDR/color-depth settings, and sometimes DSC. A refresh rate shown at another resolution
-or under different display settings may therefore be unavailable to the game.
+## Safety and license
 
-Selection uses the smallest absolute difference from the request. For example, if 3840x2160
-offers 120.000 and 240.016 Hz but no 144 or 165 Hz mode:
+This mod patches game-process memory. Do not use it with Easy Anti-Cheat or official matchmaking.
+A changed or ambiguous signature is rejected rather than patched.
 
-- a 120 Hz request selects 120.000 Hz;
-- a 165 Hz request selects 120.000 Hz, because the differences are 45 and about 75 Hz;
-- a 240 Hz request selects 240.016 Hz.
-
-If two modes are equally close, the higher mode is preferred. The authoritative result is the
-`selected ... mode at ... Hz` line in `UnlockTheFps.log`.
-
-`target_framerate` remains the game's software frame limit, while the selected display mode is
-the VSync ceiling. With a 165 FPS limit and an actual 120 Hz synchronized mode, VSync therefore
-limits presentation to at most 120 FPS. Exact 165 Hz VSync is possible only when the current
-display configuration exposes a 165 Hz mode.
-
-## Fullscreen VSync
-
-Early synchronous patching alone was verified to leave exclusive fullscreen at 60 FPS when the
-driver honors the application setting. A later process-local VSync-off hook was verified to
-reach 120 FPS, proving that the remaining cap comes from the fullscreen presentation path. This
-branch hooks `ResizeTarget` and `SetFullscreenState`, enumerates modes with
-`IDXGIOutput::GetDisplayModeList`, and keeps `SyncInterval=1` when fullscreen VSync is enabled.
-
-If the configured resolution has no exact requested mode, the closest supported refresh rate is
-used and recorded in `UnlockTheFps.log`. A fixed-refresh display that supports 60 and 144 Hz but
-not 120 Hz cannot provide perfectly even traditional 120 Hz VSync; VRR displays do not have the
-same cadence limitation.
-
-All changes made by this DLL are in the current game process. Launching the official game without
-ModEngine3 leaves the original frame limit and VSync behavior intact.
-
-Do not use memory-patching mods with Easy Anti-Cheat or in the official online mode.
-
-## License
-
-This project is distributed under the MIT License. The project integration and new DXGI code are
-copyright (c) 2026 YmdElf. The original copyright and permission notice for the adapted
-Luca2040 code are retained as required by the MIT License; additional upstream attribution is in
+The project is distributed under the MIT License. Attribution for adapted upstream work is in
 `THIRD_PARTY_NOTICES.md`.
-
-## Implementation notes
-
-- `DllMain` only records the module handle and starts a worker; file I/O and scanning run outside
-  the Windows loader lock.
-- Only executable PE sections are scanned.
-- A patch is rejected when a signature matches more than one address.
-- Memory writes use `VirtualProtect`, instruction-cache flushing, and read-back verification.
-
-The signatures were also checked offline against the locally installed Elden Ring 2.6.2.0 image:
-both the contextual frame-lock signature and the fullscreen 60 Hz signature have exactly one
-match. Actual frame pacing still requires an offline game launch. If a game update changes the
-signatures, `UnlockTheFps.log` will report that the pattern could not be found instead of writing
-to an uncertain address.
