@@ -13,9 +13,11 @@ should use the [English release guide](packaging/release/README.md) or the
 
 [Nexus Mods](https://www.nexusmods.com/eldenring/mods/10437) · [GitHub Releases](https://github.com/YmdElfDev/EldenRing-UnlockTheFps/releases)
 
-## Compatibility status
+In the player ZIP, open `UnlockTheFps.me3` from the extracted `UnlockTheFps/` folder. The quick guide is `README.txt`, settings are in `natives/UnlockTheFps.ini`, full guides are in `docs/`, and notices are in `licenses/`.
 
-The Windows x64 DLL imports VCRUNTIME140.dll. If it is missing, install the Microsoft Visual C++ v14 x64 Redistributable. https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
+Upgrading an existing combined profile? Replace its DLL in place and keep both INIs. To use the new layout, move your saved INIs beside the DLL in `natives/` and update the single native path.
+
+## Compatibility status
 
 App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
 
@@ -37,8 +39,9 @@ version rather than the Calibrations version. See the
 |-- .github/workflows/       CI and tagged-release automation
 |-- docs/
 |   |-- compatibility.md     Reverse-engineering compatibility record
-|   `-- release/             Player-facing files copied into release archives
+|   `-- release/             Links to the player guides
 |-- packaging/
+|   |-- release/             Quick start and full guides shipped to players
 |   `-- manifest.psd1        Shared deployment and release-package file list
 |-- scripts/
 |   `-- package.ps1          Reproducible package and checksum entry point
@@ -49,9 +52,7 @@ version rather than the Calibrations version. See the
 `-- UnlockTheFps.zh-CN.ini   Translated configuration example
 ```
 
-`target/` contains all generated DLLs, staging directories, ZIP archives, checksums, and temporary
-reverse-engineering output. Release inputs are tracked outside `target/`; generated artifacts are
-never source files.
+Compiled binaries are in `target/`. Player and source ZIPs and their checksums are in `dist/`.
 
 ## Runtime design
 
@@ -91,9 +92,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 .\build.ps1 -DeployDirectory "$env:LOCALAPPDATA\garyttierney\me3\config\profiles\natives\UnlockTheFps"
 ```
 
-The DLL is overwritten, but an existing `UnlockTheFps.ini` or `UnlockTheFps.zh-CN.ini` is
-preserved. Deployment and release packaging both read `packaging/manifest.psd1`, so they use the
-same player documentation and support files.
+Pass the directory that contains the DLL. For the new player package use its `natives/` subdirectory. A legacy installation can keep its original directory and both existing INIs. A standalone deployment generates a profile referencing the sibling DLL.
 
 `-ModEngineRoot` remains available for the repository's legacy `mods/eldenring/UnlockTheFps`
 layout, but new setups should use `-DeployDirectory` because ModEngine3 paths are relative to the
@@ -120,14 +119,14 @@ GitHub's release workflow invokes the same script instead of maintaining a secon
 
 ## ModEngine3 integration contract
 
-The native entry must load early and call the exported initializer:
+The supplied profile resolves its DLL from the package root. For a combined profile, adjust the path relative to that profile:
 
 ```toml
 [[natives]]
 enabled = true
 load_early = true
 initializer = { function = "unlock_the_fps_init" }
-path = "natives/UnlockTheFps/UnlockTheFps.dll"
+path = "natives/UnlockTheFps.dll"
 ```
 
 The DLL resolves `UnlockTheFps.ini` and `UnlockTheFps.log` relative to its own module path. The

@@ -1,6 +1,6 @@
 # UnlockTheFps 0.4.4
 
-快速安装：完整解压玩家 ZIP，保持 UnlockTheFps.dll 和两个 INI 的相对位置，用 ModEngine3 打开同目录的 UnlockTheFps.me3。已有整合包配置的玩家可合并其中的 native 条目，升级前保留自用 INI。
+完整解压 UnlockTheFps/ 文件夹，用 ModEngine3 打开根目录的 UnlockTheFps.me3。配置在 natives/UnlockTheFps.ini。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -37,8 +37,6 @@ Calibrations 不会直接影响本 MOD。
 
 ## 运行要求与在线警告
 
-Windows x64 版 DLL 依赖 VCRUNTIME140.dll。系统缺少此文件时，安装 Microsoft Visual C++ v14 x64 可再发行组件。https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
-
 - 64 位 Windows。
 - 《艾尔登法环》。
 - 支持原生 DLL、`load_early` 和 initializer 的当前版
@@ -55,25 +53,9 @@ ModEngine3 的受保护环境或其他明确支持的离线方案。Seamless Co-
 
 配置文件中的路径相对于该 `.me3` 文件解析，不会自动相对于游戏目录或 `me3.exe`。
 
-## 简易安装：ME3 Manager
+## 使用 ME3 Manager
 
-[ME3 Manager](https://2pz.github.io/me3-manager-help/) 是 ModEngine3 的可选第三方图形界面。
-
-1. 安装 [ModEngine3](https://me3.help/en/latest/)。ME3 Manager 首次启动时也可以引导安装。
-2. 打开 ME3 Manager，选择《艾尔登法环》和要使用的配置。
-3. 将下载的 UnlockTheFps ZIP 拖入 Manager，并按提示操作。
-4. 打开 UnlockTheFps 的高级 native 选项，设置：
-   - 提前加载（Load early）：启用
-   - 初始化器类型（Initializer type）：function
-   - 初始化函数（Initializer function）：`unlock_the_fps_init`
-5. 从 ME3 Manager 启动游戏。
-
-不同 Manager 版本的控件文字可能略有不同。生成的 native 条目必须包含：
-
-```toml
-load_early = true
-initializer = { function = "unlock_the_fps_init" }
-```
+解压玩家包，用 ME3 Manager 选择随包的 `UnlockTheFps.me3`。使用已有配置时，手动选择 `natives/UnlockTheFps.dll`，启用 Load early，并将 initializer 设为具名函数 `unlock_the_fps_init`。
 
 ## 手动安装 ModEngine3
 
@@ -89,24 +71,20 @@ initializer = { function = "unlock_the_fps_init" }
 
    官方便携包的 `eldenring-default.me3` 位于 ModEngine3 解压目录。
 
-2. 在 `.me3` 配置旁创建 `natives` 文件夹（如果尚不存在），把完整的
-   `UnlockTheFps` 文件夹解压进去：
+2. 将完整的 `UnlockTheFps/` 文件夹解压到正在使用的配置文件旁。
 
-   ```text
-   <配置文件夹>\
-   |-- eldenring-default.me3
-   |-- eldenring-mods\
-   `-- natives\
-       `-- UnlockTheFps\
-           |-- UnlockTheFps.dll
-           |-- UnlockTheFps.ini
-           |-- UnlockTheFps.zh-CN.ini
-           |-- README.md
-           |-- README.zh-CN.md
-           |-- RELEASE_NOTES.md
-           |-- LICENSE.md
-           `-- THIRD_PARTY_NOTICES.md
-   ```
+    ```text
+    <profile folder>/
+      eldenring-default.me3
+      UnlockTheFps/
+        UnlockTheFps.me3
+        README.txt
+        natives/UnlockTheFps.dll
+        natives/UnlockTheFps.ini
+        natives/UnlockTheFps.zh-CN.ini
+        docs/
+        licenses/
+    ```
 
 3. 保留配置的原有内容并追加：
 
@@ -115,7 +93,7 @@ initializer = { function = "unlock_the_fps_init" }
    enabled = true
    load_early = true
    initializer = { function = "unlock_the_fps_init" }
-   path = 'natives/UnlockTheFps/UnlockTheFps.dll'
+   path = 'UnlockTheFps/natives/UnlockTheFps.dll'
    ```
 
 4. 保存并启动同一份配置。标准安装可以双击 `.me3` 文件，或运行：
@@ -126,8 +104,7 @@ initializer = { function = "unlock_the_fps_init" }
 
    官方便携包则运行 `launch-eldenring-mods.bat`。
 
-`natives` 只是惯用目录名，并非强制要求。使用其他布局时，把 UnlockTheFps 文件放在一起，
-并让 `path` 从所选 `.me3` 文件正确指向 DLL。
+已有安装可以保留原来的配置和目录，只替换旧 DLL。如采用本版目录，将两份已有的 INI 移到新 DLL 旁，修改整合配置中原有条目的路径，只启用一份 DLL。
 
 ## The Convergence 安装
 
@@ -151,7 +128,7 @@ initializer = { function = "unlock_the_fps_init" }
    enabled = true
    load_early = true
    initializer = { function = "unlock_the_fps_init" }
-   path = './../UnlockTheFps/UnlockTheFps.dll'
+   path = '../UnlockTheFps/natives/UnlockTheFps.dll'
    ```
 
 4. 保存配置，通过 The Convergence 自带启动器正常启动。
@@ -259,4 +236,4 @@ UnlockTheFps `[[natives]]` 块，然后删除安装的 `UnlockTheFps` 文件夹�
 报告问题时请附上游戏版本、ModEngine3 版本、显示模式、`UnlockTheFps.ini`、
 `UnlockTheFps.log` 和相关 `.me3` native 配置块。
 
-项目自 0.4.4 起采用 GPL-3.0-only，详见 `LICENSE.md` 与 `THIRD_PARTY_NOTICES.md`。
+项目自 0.4.4 起采用 GPL-3.0-only，详见 `licenses/LICENSE.md` 与 `licenses/THIRD_PARTY_NOTICES.md`。

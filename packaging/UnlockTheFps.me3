@@ -5,7 +5,7 @@ start_online = false
 game = "eldenring"
 
 [[natives]]
-path = 'UnlockTheFps.dll'
+path = 'natives/UnlockTheFps.dll'
 optional = false
 enabled = true
 load_early = true

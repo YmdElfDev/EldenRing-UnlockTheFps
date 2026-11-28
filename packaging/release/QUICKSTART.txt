@@ -1,0 +1,26 @@
+UnlockTheFps 0.4.4
+
+Quick start
+1. Exit the game and extract the entire UnlockTheFps/ folder to a writable location.
+2. Open UnlockTheFps.me3 with ModEngine3 for offline play.
+3. Settings: natives/UnlockTheFps.ini. The DLL reads UnlockTheFps.ini. UnlockTheFps.zh-CN.ini is a translated example.
+
+Using a combined profile? Copy the included [[natives]] entry and adjust its path
+relative to your profile. Keep load_early and the named initializer.
+Upgrading? Replace the old DLL in place and keep your INI and profile. To adopt natives/, move your existing INIs beside the new DLL and update the DLL path in your combined profile.
+Enable only one copy of this mod.
+
+快速安装
+1. 退出游戏，将完整的 UnlockTheFps/ 文件夹解压到可写目录。
+2. 用 ModEngine3 打开 UnlockTheFps.me3，离线启动。
+3. 配置文件为 natives/UnlockTheFps.ini。DLL 读取 UnlockTheFps.ini。UnlockTheFps.zh-CN.ini 是中文配置示例。
+
+使用整合配置时，复制随包的 [[natives]] 条目，按所用配置的位置调整路径，保留 load_early 和具名 initializer。
+升级可原位替换旧 DLL，保留现有 INI 和配置。 如迁入 natives/，将原有 INI 移到新 DLL 旁，并更新整合配置中的 DLL 路径。只启用一份本 MOD。
+
+English guide   docs/README.md
+完整中文说明    docs/README.zh-CN.md
+Release notes / 更新日志   docs/RELEASE_NOTES.md
+Licenses / 许可声明   licenses/LICENSE
+Corresponding source / 本版对应源码
+https://github.com/YmdElfDev/EldenRing-UnlockTheFps/releases/download/v0.4.4/UnlockTheFps-v0.4.4-source.zip

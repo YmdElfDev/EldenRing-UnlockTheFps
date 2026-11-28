@@ -85,7 +85,8 @@ try {
     }
     New-Item -ItemType Directory -Path $PackageDirectory -Force | Out-Null
 
-    Copy-Item -LiteralPath $Dll -Destination (Join-Path $PackageDirectory 'UnlockTheFps.dll')
+    $Natives = New-Item -ItemType Directory -Path (Join-Path $PackageDirectory 'natives')
+    Copy-Item -LiteralPath $Dll -Destination $Natives.FullName
     foreach ($File in $Manifest.Files) {
         $Source = Join-Path $ProjectRoot $File.Source
         if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
@@ -96,7 +97,7 @@ try {
         Copy-Item -LiteralPath $Source -Destination $Destination
     }
 
-    & (Join-Path $PSScriptRoot 'write-build-info.ps1') -Dll (Join-Path $PackageDirectory 'UnlockTheFps.dll') -Version $Version -SourceArchive $SourceArchiveName -Destination (Join-Path $PackageDirectory 'BUILD_INFO.json')
+    & (Join-Path $PSScriptRoot 'write-build-info.ps1') -Dll (Join-Path $Natives.FullName 'UnlockTheFps.dll') -Version $Version -SourceArchive $SourceArchiveName -Destination (Join-Path $PackageDirectory 'docs/BUILD_INFO.json')
     git archive --format=zip "--prefix=UnlockTheFps-$Tag-source/" "--output=$SourceArchivePath" $SourceCommit
     if ($LASTEXITCODE) { throw 'Cannot package corresponding source' }
     $sourceHash = (Get-FileHash -LiteralPath $SourceArchivePath).Hash.ToLowerInvariant()
@@ -106,7 +107,7 @@ try {
     $Hash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $ArchiveName" | Set-Content -LiteralPath $ChecksumPath -Encoding ascii
 
-    $ExpectedFiles = @('UnlockTheFps.dll', 'BUILD_INFO.json') + @($Manifest.Files | ForEach-Object { $_.Destination })
+    $ExpectedFiles = @('natives/UnlockTheFps.dll', 'docs/BUILD_INFO.json') + @($Manifest.Files | ForEach-Object { $_.Destination })
     $ActualFiles = @(Get-ChildItem -LiteralPath $PackageDirectory -Recurse -File | ForEach-Object { $_.FullName.Substring($PackageDirectory.Length + 1).Replace('\','/') })
     $MissingFiles = @($ExpectedFiles | Where-Object { $_ -notin $ActualFiles })
     $UnexpectedFiles = @($ActualFiles | Where-Object { $_ -notin $ExpectedFiles })
@@ -131,6 +132,9 @@ try {
     } finally {
         $Archive.Dispose()
     }
+
+    & python (Join-Path $PSScriptRoot 'verify-archives.py') $OutputDirectory
+    if ($LASTEXITCODE) { throw 'Archive verification failed' }
 
     Write-Host "Package directory: $PackageDirectory"
     Write-Host "Archive: $ArchivePath"

@@ -11,9 +11,11 @@
 
 [Nexus Mods](https://www.nexusmods.com/eldenring/mods/10437) · [GitHub Releases](https://github.com/YmdElfDev/EldenRing-UnlockTheFps/releases)
 
-## 兼容性状态
+玩家包解压后，从 `UnlockTheFps/` 打开 `UnlockTheFps.me3`。根目录的 `README.txt` 是快速说明，配置在 `natives/UnlockTheFps.ini`，完整说明在 `docs/`，许可在 `licenses/`。
 
-Windows x64 版 DLL 依赖 VCRUNTIME140.dll。系统缺少此文件时，安装 Microsoft Visual C++ v14 x64 可再发行组件。https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
+使用已有整合配置时，可原位替换旧 DLL，保留两份 INI。改用新目录时，将原有 INI 移到 natives/ 的 DLL 旁，并更新整合配置中原有的 native 路径。
+
+## 兼容性状态
 
 App 1.17.1 和 1.17.2 的两种帧率特征和刷新率特征各有唯一匹配，两段完整回归上下文与 1.17 逐字节一致。这两版的实际刷新率和帧时间仍需实机验证。
 
@@ -34,9 +36,10 @@ App Ver. 1.17 中两个内存签名仍然各自只有一个匹配位置，相关
 |-- .github/workflows/       CI 与标签发布自动化
 |-- docs/
 |   |-- compatibility*.md    逆向兼容性记录
-|   `-- release/             会复制进发布包的玩家文档
+|   `-- release/             玩家文档入口
 |-- packaging/
-|   `-- manifest.psd1        本地部署与发布打包共用的文件清单
+|   |-- release/             打包用快速说明和完整指南
+|   `-- manifest.psd1        本地部署与玩家包文件清单
 |-- scripts/
 |   `-- package.ps1          生成发布包与校验文件的统一入口
 |-- src/                     Rust DLL 源码
@@ -46,8 +49,7 @@ App Ver. 1.17 中两个内存签名仍然各自只有一个匹配位置，相关
 `-- UnlockTheFps.zh-CN.ini   中文配置示例
 ```
 
-`target/` 统一存放生成的 DLL、暂存目录、ZIP、校验文件和临时逆向产物。发布输入位于
-`target/` 之外并纳入版本控制；生成物永远不作为源码维护。
+编译产物在 `target/`，玩家包、源码包和校验文件在 `dist/`。
 
 ## 运行时设计
 
@@ -84,9 +86,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 .\build.ps1 -DeployDirectory "$env:LOCALAPPDATA\garyttierney\me3\config\profiles\natives\UnlockTheFps"
 ```
 
-部署会覆盖 DLL，但不会覆盖已经存在的 `UnlockTheFps.ini` 或
-`UnlockTheFps.zh-CN.ini`。本地部署和发布打包都会读取 `packaging/manifest.psd1`，因此
-两条路径使用完全相同的玩家文档和支持文件。
+参数指向实际 DLL 目录。已解压新版玩家包时传入其 `natives/` 子目录；旧安装沿用原目录，两份已有 INI 均会保留。单独部署时生成的配置引用同目录的 DLL。
 
 `-ModEngineRoot` 参数仍兼容仓库早期使用的 `mods/eldenring/UnlockTheFps` 布局；新配置应使用
 `-DeployDirectory`，因为 ModEngine3 路径相对于所选 `.me3` 配置解析。
@@ -119,7 +119,7 @@ UnlockTheFps-v<version>-source.zip.sha256
 enabled = true
 load_early = true
 initializer = { function = "unlock_the_fps_init" }
-path = "natives/UnlockTheFps/UnlockTheFps.dll"
+path = "natives/UnlockTheFps.dll"
 ```
 
 DLL 根据自身模块路径查找 `UnlockTheFps.ini` 和 `UnlockTheFps.log`。普通 native 配置可以

@@ -43,7 +43,6 @@ unsafe extern "system" {
         creation_flags: u32,
         thread_id: *mut u32,
     ) -> Handle;
-    fn DisableThreadLibraryCalls(module: Module) -> i32;
     fn FlushInstructionCache(process: Handle, base_address: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> Handle;
     fn GetModuleFileNameW(module: Module, filename: *mut u16, size: u32) -> u32;
@@ -71,10 +70,6 @@ unsafe extern "system" {
         information: *mut MemoryBasicInformation,
         length: usize,
     ) -> usize;
-}
-
-pub unsafe fn disable_thread_notifications(module: Module) {
-    let _ = unsafe { DisableThreadLibraryCalls(module) };
 }
 
 pub unsafe fn spawn_thread(start: ThreadStart) -> bool {

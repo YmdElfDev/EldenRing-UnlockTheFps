@@ -1,6 +1,6 @@
 # UnlockTheFps 0.4.4
 
-Quick install: extract the entire player ZIP and open the included UnlockTheFps.me3 with ModEngine3. Keep the DLL and INI files together. Existing setups can merge the native entry into their own profile and keep their INI when updating.
+Extract the complete UnlockTheFps/ folder. Open UnlockTheFps.me3 at its root with ModEngine3. Edit natives/UnlockTheFps.ini to configure the mod.
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -39,8 +39,6 @@ boundary. Do not run another FPS unlocker at the same time.
 
 ## Requirements and online warning
 
-The Windows x64 DLL imports VCRUNTIME140.dll. If it is missing, install the Microsoft Visual C++ v14 x64 Redistributable. https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
-
 - 64-bit Windows.
 - Elden Ring.
 - A current [ModEngine3](https://me3.help/en/latest/) version with native DLL, `load_early`, and
@@ -58,27 +56,9 @@ that uses TOML syntax. Use the `.me3` profile selected by your launcher.
 Paths in a ModEngine3 profile are resolved relative to that `.me3` file. They are not automatically
 relative to the game directory or to `me3.exe`.
 
-## Easy installation: ME3 Manager
+## Using ME3 Manager
 
-[ME3 Manager](https://2pz.github.io/me3-manager-help/) is an optional third-party graphical
-interface for ModEngine3.
-
-1. Install [ModEngine3](https://me3.help/en/latest/). ME3 Manager can also guide you through
-   installation on first launch.
-2. Open ME3 Manager and select Elden Ring and the profile you want to use.
-3. Drag the downloaded UnlockTheFps ZIP archive into the Manager and follow its prompts.
-4. Open UnlockTheFps's advanced native options and set:
-   - Load early: enabled
-   - Initializer type: function
-   - Initializer function: `unlock_the_fps_init`
-5. Launch Elden Ring from ME3 Manager.
-
-The wording may vary slightly by Manager version. The generated native entry must include:
-
-```toml
-load_early = true
-initializer = { function = "unlock_the_fps_init" }
-```
+Extract the player ZIP and select the supplied `UnlockTheFps.me3` profile in ME3 Manager. To integrate with an existing profile, select `natives/UnlockTheFps.dll`, enable Load early, and set the initializer to the named function `unlock_the_fps_init`.
 
 ## Manual ModEngine3 installation
 
@@ -95,24 +75,20 @@ These instructions apply to the standard Windows installation and the official p
    In a portable release, `eldenring-default.me3` is in the directory where ModEngine3 was
    extracted.
 
-2. Beside the `.me3` profile, create a `natives` folder if necessary and extract the complete
-   `UnlockTheFps` folder into it:
+2. Extract the complete `UnlockTheFps/` folder beside the selected profile.
 
-   ```text
-   <profile folder>\
-   |-- eldenring-default.me3
-   |-- eldenring-mods\
-   `-- natives\
-       `-- UnlockTheFps\
-           |-- UnlockTheFps.dll
-           |-- UnlockTheFps.ini
-           |-- UnlockTheFps.zh-CN.ini
-           |-- README.md
-           |-- README.zh-CN.md
-           |-- RELEASE_NOTES.md
-           |-- LICENSE.md
-           `-- THIRD_PARTY_NOTICES.md
-   ```
+    ```text
+    <profile folder>/
+      eldenring-default.me3
+      UnlockTheFps/
+        UnlockTheFps.me3
+        README.txt
+        natives/UnlockTheFps.dll
+        natives/UnlockTheFps.ini
+        natives/UnlockTheFps.zh-CN.ini
+        docs/
+        licenses/
+    ```
 
 3. Keep the profile's existing contents and append:
 
@@ -121,7 +97,7 @@ These instructions apply to the standard Windows installation and the official p
    enabled = true
    load_early = true
    initializer = { function = "unlock_the_fps_init" }
-   path = 'natives/UnlockTheFps/UnlockTheFps.dll'
+   path = 'UnlockTheFps/natives/UnlockTheFps.dll'
    ```
 
 4. Save and launch the same profile. With the standard installation, double-click the `.me3` file
@@ -133,8 +109,7 @@ These instructions apply to the standard Windows installation and the official p
 
    With the official portable release, run `launch-eldenring-mods.bat`.
 
-The `natives` folder name is a convention, not a requirement. For another layout, keep all
-UnlockTheFps files together and make `path` point from the selected `.me3` profile to the DLL.
+To upgrade an older installation, replace the old DLL in place and keep both INIs and your existing profile. To adopt this layout, move your saved INIs beside the new DLL and update the existing native entry. Enable only one copy.
 
 ## The Convergence installation
 
@@ -158,7 +133,7 @@ UnlockTheFps files together and make `path` point from the selected `.me3` profi
    enabled = true
    load_early = true
    initializer = { function = "unlock_the_fps_init" }
-   path = './../UnlockTheFps/UnlockTheFps.dll'
+   path = '../UnlockTheFps/natives/UnlockTheFps.dll'
    ```
 
 4. Save the profile and launch The Convergence normally with its launcher.
