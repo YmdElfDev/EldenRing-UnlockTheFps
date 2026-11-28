@@ -19,7 +19,7 @@ Upgrading an existing combined profile? Replace its DLL in place and keep both I
 
 ## Compatibility status
 
-App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
+App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. The maintainer confirmed the FPS unlock in game on App 1.17.2 / Calibrations 1.17.3, including with The Convergence. Actual refresh rates and frame times were not measured in this test.
 
 | Elden Ring | Executable file version | Result |
 | --- | --- | --- |

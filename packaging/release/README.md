@@ -12,7 +12,7 @@ Tested with The Convergence and Seamless Co-op.
 
 ## Game compatibility
 
-App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
+App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. The maintainer confirmed the FPS unlock in game on App 1.17.2 / Calibrations 1.17.3, including with The Convergence. Actual refresh rates and frame times were not measured in this test.
 
 - Elden Ring App Ver. 1.16.2 / Calibrations Ver. 1.16.1.
 - Elden Ring App Ver. 1.17 / Calibrations Ver. 1.17.
