@@ -12,6 +12,8 @@
 
 ## 游戏版本兼容性
 
+App 1.17.1 和 1.17.2 的两种帧率特征和刷新率特征各有唯一匹配，两段完整回归上下文与 1.17 逐字节一致。这两版的实际刷新率和帧时间仍需实机验证。
+
 - 《艾尔登法环》App Ver. 1.16.2 / Calibrations Ver. 1.16.1。
 - 《艾尔登法环》App Ver. 1.17 / Calibrations Ver. 1.17。
 
@@ -34,6 +36,8 @@ Calibrations 不会直接影响本 MOD。
 以及 COM 虚表从内存区域边界开始的实现。不要同时运行另一个 FPS 解锁器。
 
 ## 运行要求与在线警告
+
+Windows x64 版 DLL 依赖 VCRUNTIME140.dll。系统缺少此文件时，安装 Microsoft Visual C++ v14 x64 可再发行组件。https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
 
 - 64 位 Windows。
 - 《艾尔登法环》。

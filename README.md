@@ -15,6 +15,10 @@ should use the [English release guide](packaging/release/README.md) or the
 
 ## Compatibility status
 
+The Windows x64 DLL imports VCRUNTIME140.dll. If it is missing, install the Microsoft Visual C++ v14 x64 Redistributable. https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
+
+App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
+
 | Elden Ring | Executable file version | Result |
 | --- | --- | --- |
 | App Ver. 1.16.2 / Calibrations Ver. 1.16.1 | 2.6.2.0 | Supported |

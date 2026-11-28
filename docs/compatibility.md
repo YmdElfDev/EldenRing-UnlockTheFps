@@ -2,7 +2,11 @@
 
 [English](compatibility.md) | [简体中文](compatibility.zh-CN.md)
 
-## Current conclusion
+## Offline checks on 2026-11-28
+
+App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
+
+## 0.4.3 on App 1.17
 
 UnlockTheFps 0.4.3 is compatible with Elden Ring App Ver. 1.17 without rebuilding or changing the
 DLL. Static signature scanning and Ghidra analysis found no change to either patched operation

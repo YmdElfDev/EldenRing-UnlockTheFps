@@ -60,24 +60,24 @@ def check_commit(files, commit):
 def verify(dist):
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
     prefix = f"{MOD}-v{version}"
-    runtime = files(dist / f"{prefix}-win64.zip", MOD if MOD == "UnlockTheFps" else f"{MOD}-{version}")
+    runtime = files(dist / f"{prefix}-win64.zip", MOD)
     source_name = f"{prefix}-source.zip"
     source = files(dist / source_name, f"{prefix}-source")
     info = json.loads(runtime["BUILD_INFO.json"])
     require(info["version"] == version and info["source_tag"] == f"v{version}" and
-            info["source_archive"] == source_name, "Inconsistent build information")
+            info["target"] == "x86_64-pc-windows-msvc" and info["source_archive"] == source_name, "Inconsistent build information")
     profile = tomllib.loads(runtime[MOD + ".me3"].decode("utf-8-sig"))
     native, = profile["natives"]
     require(profile["start_online"] is False and native["load_early"] is True and
             native["initializer"]["function"] == INITIALIZER, "Invalid ME3 profile")
-    dll = ("" if MOD == "UnlockTheFps" else "natives/") + MOD + ".dll"
+    dll = MOD + ".dll"
     require(native["path"] == dll and dll[:-4] + ".ini" in runtime, "Invalid install layout")
-    require(info["dll"]["sha256"].lower() == hashlib.sha256(runtime[dll]).hexdigest(),
+    require(info["dll"]["bytes"] == len(runtime[dll]) and
+            info["dll"]["sha256"].lower() == hashlib.sha256(runtime[dll]).hexdigest(),
             "DLL differs from build information")
     require(runtime["Rust-COPYRIGHT-library.html"] == source["third_party/Rust-COPYRIGHT-library.html"],
             "Rust notices differ between archives")
-    license_name = "LICENSE" if MOD == "UnlockTheFps" else "LICENSE.txt"
-    require(runtime[license_name] == source["LICENSE"], "License differs between archives")
+    require(runtime['LICENSE'] == source["LICENSE"], "License differs between archives")
     metadata = tomllib.loads(source["Cargo.toml"].decode("utf-8-sig"))["package"]
     require(metadata["version"] == version and metadata["license"] == "GPL-3.0-only",
             "Source version or license mismatch")

@@ -13,6 +13,10 @@
 
 ## 兼容性状态
 
+Windows x64 版 DLL 依赖 VCRUNTIME140.dll。系统缺少此文件时，安装 Microsoft Visual C++ v14 x64 可再发行组件。https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
+
+App 1.17.1 和 1.17.2 的两种帧率特征和刷新率特征各有唯一匹配，两段完整回归上下文与 1.17 逐字节一致。这两版的实际刷新率和帧时间仍需实机验证。
+
 | 《艾尔登法环》版本 | 可执行文件版本 | 结论 |
 | --- | --- | --- |
 | App Ver. 1.16.2 / Calibrations Ver. 1.16.1 | 2.6.2.0 | 支持 |

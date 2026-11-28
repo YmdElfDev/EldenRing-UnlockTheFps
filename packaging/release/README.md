@@ -12,6 +12,8 @@ Tested with The Convergence and Seamless Co-op.
 
 ## Game compatibility
 
+App 1.17.1 and 1.17.2 each have one match for the two frame-limit signatures and the refresh signature. Both complete regression contexts match the 1.17 samples byte for byte. Display timing and frame pacing on these builds still need an in-game check.
+
 - Elden Ring App Ver. 1.16.2 / Calibrations Ver. 1.16.1.
 - Elden Ring App Ver. 1.17 / Calibrations Ver. 1.17.
 
@@ -36,6 +38,8 @@ mod, later interface expansion, and implementations whose COM vtable begins at a
 boundary. Do not run another FPS unlocker at the same time.
 
 ## Requirements and online warning
+
+The Windows x64 DLL imports VCRUNTIME140.dll. If it is missing, install the Microsoft Visual C++ v14 x64 Redistributable. https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/
 
 - 64-bit Windows.
 - Elden Ring.
