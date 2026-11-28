@@ -1,9 +1,9 @@
 [package]
 name = "unlock-the-fps"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
-authors = ["YmdElf"]
-license = "MIT"
+authors = ["Luna (a492219408)"]
+license = "GPL-3.0-only"
 description = "An in-process Elden Ring frame-rate unlocker for ModEngine3"
 publish = false
 

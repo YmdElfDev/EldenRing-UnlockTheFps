@@ -12,7 +12,7 @@ $Target = 'x86_64-pc-windows-msvc'
 $ManifestPath = Join-Path $ProjectRoot 'packaging/manifest.psd1'
 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
-    $OutputDirectory = Join-Path $ProjectRoot 'target/package'
+    $OutputDirectory = Join-Path $ProjectRoot 'dist'
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 
@@ -37,18 +37,25 @@ try {
     if (-not $ReleaseNotes.TrimStart().StartsWith($ExpectedHeading, [System.StringComparison]::Ordinal)) {
         throw "RELEASE_NOTES.md must start with '$ExpectedHeading'."
     }
-    foreach ($ReleaseReadme in @('docs/release/README.md', 'docs/release/README.zh-CN.md')) {
+    foreach ($ReleaseReadme in @('packaging/release/README.md', 'packaging/release/README.zh-CN.md')) {
         $ReadmeText = Get-Content -Raw -LiteralPath (Join-Path $ProjectRoot $ReleaseReadme)
         if (-not $ReadmeText.TrimStart().StartsWith($ExpectedHeading, [System.StringComparison]::Ordinal)) {
             throw "$ReleaseReadme must start with '$ExpectedHeading'."
         }
     }
 
-    if (-not $NoBuild) {
-        cargo build --locked --release --target $Target
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build failed with exit code $LASTEXITCODE"
-        }
+    $SourceCommit = git rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Packaging requires a Git checkout' }
+    $Pending = git status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -or $Pending) { throw 'Commit the release inputs and package from a clean checkout' }
+    $Tracked = @(git -c core.quotepath=false ls-files)
+    if ($LASTEXITCODE -or ($Tracked -match '(?i)(^|/)(AGENTS\.md|publishing|\.agents|local|state|evidence)(/|$)|\.(dll|exe|zip|log|bbcode|png)$')) {
+        throw 'Non-public file in the source inventory'
+    }
+    if ($NoBuild) {
+        & (Join-Path $ProjectRoot 'build.ps1') -NoDeploy
+    } else {
+        & (Join-Path $PSScriptRoot 'build.ps1')
     }
 
     $Dll = Join-Path $ProjectRoot "target/$Target/release/UnlockTheFps.dll"
@@ -71,8 +78,10 @@ try {
     $ChecksumPath = "$ArchivePath.sha256"
 
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-    if (Test-Path -LiteralPath $StagingRoot) {
-        Remove-Item -LiteralPath $StagingRoot -Recurse -Force
+    $SourceArchiveName = "UnlockTheFps-$Tag-source.zip"
+    $SourceArchivePath = Join-Path $OutputDirectory $SourceArchiveName
+    foreach ($path in @($StagingRoot, $ArchivePath, $ChecksumPath, $SourceArchivePath, "$SourceArchivePath.sha256")) {
+        if (Test-Path -LiteralPath $path) { throw "Release output already exists. Select a fresh output directory: $path" }
     }
     New-Item -ItemType Directory -Path $PackageDirectory -Force | Out-Null
 
@@ -82,22 +91,23 @@ try {
         if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
             throw "Required package file was not found: $($File.Source)"
         }
-        Copy-Item -LiteralPath $Source -Destination (Join-Path $PackageDirectory $File.Destination)
+        $Destination = Join-Path $PackageDirectory $File.Destination
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+        Copy-Item -LiteralPath $Source -Destination $Destination
     }
 
-    if (Test-Path -LiteralPath $ArchivePath) {
-        Remove-Item -LiteralPath $ArchivePath -Force
-    }
-    if (Test-Path -LiteralPath $ChecksumPath) {
-        Remove-Item -LiteralPath $ChecksumPath -Force
-    }
+    & (Join-Path $PSScriptRoot 'write-build-info.ps1') -Dll (Join-Path $PackageDirectory 'UnlockTheFps.dll') -Version $Version -SourceArchive $SourceArchiveName -Destination (Join-Path $PackageDirectory 'BUILD_INFO.json')
+    git archive --format=zip "--prefix=UnlockTheFps-$Tag-source/" "--output=$SourceArchivePath" $SourceCommit
+    if ($LASTEXITCODE) { throw 'Cannot package corresponding source' }
+    $sourceHash = (Get-FileHash -LiteralPath $SourceArchivePath).Hash.ToLowerInvariant()
+    "$sourceHash  $SourceArchiveName" | Set-Content -LiteralPath "$SourceArchivePath.sha256" -Encoding ascii
     Compress-Archive -LiteralPath $PackageDirectory -DestinationPath $ArchivePath -CompressionLevel Optimal
 
     $Hash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $ArchiveName" | Set-Content -LiteralPath $ChecksumPath -Encoding ascii
 
-    $ExpectedFiles = @('UnlockTheFps.dll') + @($Manifest.Files | ForEach-Object { $_.Destination })
-    $ActualFiles = @(Get-ChildItem -LiteralPath $PackageDirectory -File | ForEach-Object { $_.Name })
+    $ExpectedFiles = @('UnlockTheFps.dll', 'BUILD_INFO.json') + @($Manifest.Files | ForEach-Object { $_.Destination })
+    $ActualFiles = @(Get-ChildItem -LiteralPath $PackageDirectory -Recurse -File | ForEach-Object { $_.FullName.Substring($PackageDirectory.Length + 1).Replace('\','/') })
     $MissingFiles = @($ExpectedFiles | Where-Object { $_ -notin $ActualFiles })
     $UnexpectedFiles = @($ActualFiles | Where-Object { $_ -notin $ExpectedFiles })
     if ($MissingFiles.Count -ne 0 -or $UnexpectedFiles.Count -ne 0) {
@@ -133,6 +143,7 @@ try {
         ArchivePath = $ArchivePath
         ChecksumPath = $ChecksumPath
         Sha256 = $Hash
+        SourceArchivePath = $SourceArchivePath
     }
 } finally {
     Pop-Location

@@ -6,8 +6,10 @@
 《艾尔登法环》进程内解除 60 FPS 限制，并提供可配置的软件帧率上限、独占全屏显示模式
 选择和仅作用于当前进程的全屏 VSync 控制，不会修改 NVIDIA 或 AMD 驱动配置。
 
-需要安装、配置、故障排查或卸载说明的玩家，请阅读[英文发布包说明](docs/release/README.md)
-或[简体中文发布包说明](docs/release/README.zh-CN.md)。
+需要安装、配置、故障排查或卸载说明的玩家，请阅读[英文发布包说明](packaging/release/README.md)
+或[简体中文发布包说明](packaging/release/README.zh-CN.md)。
+
+[Nexus Mods](https://www.nexusmods.com/eldenring/mods/10437) · [GitHub Releases](https://github.com/YmdElfDev/EldenRing-UnlockTheFps/releases)
 
 ## 兼容性状态
 
@@ -59,6 +61,8 @@ App Ver. 1.17 中两个内存签名仍然各自只有一个匹配位置，相关
 
 ## 构建与检查
 
+发行工具链为 Rust 1.100.1、MSVC x64 与 Windows SDK。运行 `./scripts/build.ps1` 执行本地完整检查。发布包校验需 Python 3.11+。
+
 需要 64 位 Windows、稳定版 Rust 工具链和 `x86_64-pc-windows-msvc` 目标。
 
 ```powershell
@@ -90,11 +94,13 @@ cargo test --locked --target x86_64-pc-windows-msvc
 ```
 
 脚本会校验 Cargo 版本和 `RELEASE_NOTES.md`，按锁文件构建 Release 目标，把文件暂存到
-唯一的 `UnlockTheFps/` 根目录，并在 `target/package/` 生成：
+唯一的 `UnlockTheFps/` 根目录，并在 `dist/` 生成：
 
 ```text
 UnlockTheFps-v<version>-win64.zip
 UnlockTheFps-v<version>-win64.zip.sha256
+UnlockTheFps-v<version>-source.zip
+UnlockTheFps-v<version>-source.zip.sha256
 ```
 
 只有在当前 Release DLL 已经构建且确认没有过期时才使用 `-NoBuild`。GitHub 发布工作流
@@ -141,4 +147,4 @@ DLL 根据自身模块路径查找 `UnlockTheFps.ini` 和 `UnlockTheFps.log`。�
 本 MOD 会修改游戏进程内存。不要配合 Easy Anti-Cheat 或官方匹配使用。签名发生变化、
 找不到或不唯一时，程序会拒绝写入。
 
-项目采用 MIT 许可证。改编自上游项目的代码署名见 `THIRD_PARTY_NOTICES.md`。
+项目自 0.4.4 起采用 GPL-3.0-only。改编自上游项目的代码署名见 `THIRD_PARTY_NOTICES.md`。

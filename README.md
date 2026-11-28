@@ -8,8 +8,10 @@ frame-rate cap, exclusive-fullscreen display-mode selection, and process-local f
 control without changing NVIDIA or AMD driver profiles.
 
 Players looking for installation, configuration, troubleshooting, or uninstallation instructions
-should use the [English release guide](docs/release/README.md) or the
-[Simplified Chinese release guide](docs/release/README.zh-CN.md).
+should use the [English release guide](packaging/release/README.md) or the
+[Simplified Chinese release guide](packaging/release/README.zh-CN.md).
+
+[Nexus Mods](https://www.nexusmods.com/eldenring/mods/10437) · [GitHub Releases](https://github.com/YmdElfDev/EldenRing-UnlockTheFps/releases)
 
 ## Compatibility status
 
@@ -65,6 +67,8 @@ signature scanning, and hook installation happen on the initialization worker.
 
 ## Build and checks
 
+Use PowerShell, the Rust 1.100.1 release toolchain, MSVC x64 Build Tools and the Windows SDK. Run `./scripts/build.ps1` for the full local check. Archive verification uses Python 3.11+.
+
 Requirements are 64-bit Windows, a stable Rust toolchain, and the
 `x86_64-pc-windows-msvc` target.
 
@@ -98,11 +102,13 @@ selected `.me3` profile.
 ```
 
 This command validates the Cargo version and `RELEASE_NOTES.md`, builds the locked release target,
-stages a single `UnlockTheFps/` directory, and creates these files under `target/package/`:
+stages a single `UnlockTheFps/` directory, and creates these files under `dist/`:
 
 ```text
 UnlockTheFps-v<version>-win64.zip
 UnlockTheFps-v<version>-win64.zip.sha256
+UnlockTheFps-v<version>-source.zip
+UnlockTheFps-v<version>-source.zip.sha256
 ```
 
 Use `-NoBuild` only when the current release DLL has already been built and is known to be current.
@@ -152,5 +158,5 @@ DXGI vtable work. Historical branches remain for comparison:
 This mod patches game-process memory. Do not use it with Easy Anti-Cheat or official matchmaking.
 A changed or ambiguous signature is rejected rather than patched.
 
-The project is distributed under the MIT License. Attribution for adapted upstream work is in
+Starting with 0.4.4, the project is distributed under GPL-3.0-only. Attribution for adapted upstream work is in
 `THIRD_PARTY_NOTICES.md`.

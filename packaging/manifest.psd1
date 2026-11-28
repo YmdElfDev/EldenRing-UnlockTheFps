@@ -14,14 +14,50 @@
             PreserveOnDeploy = $true
         }
         @{
-            Source = 'docs/release/README.md'
+            Source = 'packaging/release/README.md'
             Destination = 'README.md'
             Deploy = $true
             PreserveOnDeploy = $false
         }
         @{
-            Source = 'docs/release/README.zh-CN.md'
+            Source = 'packaging/release/README.zh-CN.md'
             Destination = 'README.zh-CN.md'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'packaging/UnlockTheFps.me3'
+            Destination = 'UnlockTheFps.me3'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'LICENSE'
+            Destination = 'LICENSE'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'NOTICE'
+            Destination = 'NOTICE'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'LICENSES/UnlockTheFps-MIT.txt'
+            Destination = 'LICENSES/UnlockTheFps-MIT.txt'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'LICENSES/uberhalit-MIT.txt'
+            Destination = 'LICENSES/uberhalit-MIT.txt'
+            Deploy = $true
+            PreserveOnDeploy = $false
+        }
+        @{
+            Source = 'third_party/Rust-COPYRIGHT-library.html'
+            Destination = 'Rust-COPYRIGHT-library.html'
             Deploy = $true
             PreserveOnDeploy = $false
         }

@@ -57,6 +57,7 @@ try {
             if ($File.PreserveOnDeploy -and (Test-Path -LiteralPath $DestinationFile)) {
                 continue
             }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DestinationFile) | Out-Null
             Copy-Item -LiteralPath $Source -Destination $DestinationFile -Force
         }
 
