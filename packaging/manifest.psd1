@@ -82,7 +82,7 @@
         @{
             Source = 'RELEASE_NOTES.md'
             Destination = 'docs/RELEASE_NOTES.md'
-            Deploy = $false
+            Deploy = $true
             PreserveOnDeploy = $false
         }
     )

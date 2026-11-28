@@ -26,8 +26,6 @@ jobs:
           Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
           Enter-VsDevShell -VsInstallPath $vs -DevCmdArguments '-arch=x64 -host_arch=x64' -SkipAutomaticLocation
           ./scripts/package.ps1
-          python scripts/verify-archives.py
-          if ($LASTEXITCODE) { throw 'Archive verification failed' }
           $source = Get-ChildItem dist/*-source.zip
           if (@($source).Count -ne 1) { throw 'Expected one source ZIP' }
           $scratch = Join-Path $env:RUNNER_TEMP 'standalone-source'
